@@ -22,6 +22,7 @@ export default function SettingsToggle({
       <button
         type="button"
         role="switch"
+        aria-label={label}
         aria-checked={checked}
         onClick={() => onChange(!checked)}
         className={cn(

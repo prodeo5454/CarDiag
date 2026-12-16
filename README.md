@@ -189,7 +189,7 @@ CarDiag Pro requires modern browsers with support for:
 
 ### Local Storage
 - All data is stored locally in the browser
-- Automatic backup and restore capabilities
+- Manual export and restore for scan history and maintenance records
 - Export data in JSON format for backup
 
 ### Data Export/Import

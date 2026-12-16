@@ -2,6 +2,7 @@
 
 ## Unreleased
 
+- Fix saved display, notification and adapter preferences. Replace inactive backup and retention controls with a link to scan backups and separate maintenance exports.
 - Keep scans open during PWA installation and updates. Cache the built pages and their scripts and styles for offline use.
 - Fix OBD code and PID decoding, carriage-return boundaries, VIN assembly and monitor status. Handle incomplete replies explicitly.
 - Save scans from Diagnostics and Reports. Search local history, compare an earlier scan of the same vehicle, print a report and restore scan JSON backups.

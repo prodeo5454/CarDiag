@@ -1,6 +1,7 @@
 'use client';
 
 import { useState, useEffect } from 'react';
+import Link from 'next/link';
 import {
   Settings,
   Save,
@@ -36,7 +37,6 @@ import {
   type CarDiagPreferences,
   DEFAULT_PREFERENCES,
   getPreferences,
-  savePreferences as persistPreferences,
 } from '@/lib/preferences';
 import { getKnownAdapters } from '@/lib/adapter-history';
 import SettingsToggle from '@/components/ui/SettingsToggle';
@@ -44,9 +44,10 @@ import { APP_BUILD_DATE, APP_VERSION, getPlatformLabel, isNativeApp } from '@/li
 
 export default function SettingsPage() {
   const { isInstalled, canInstall, install } = usePWA();
-  const { setPreferences: applyPreferences } = usePreferences();
+  const { setPreferences: applyPreferences, patchPreferences } = usePreferences();
   const [preferences, setPreferences] = useState<CarDiagPreferences>(DEFAULT_PREFERENCES);
 
+  const [ready, setReady] = useState(false);
   const [hasChanges, setHasChanges] = useState(false);
   const [isSaving, setIsSaving] = useState(false);
   const [saveStatus, setSaveStatus] = useState<'idle' | 'success' | 'error'>('idle');
@@ -55,40 +56,31 @@ export default function SettingsPage() {
   useEffect(() => {
     setPreferences(getPreferences());
     setKnownAdapters(getKnownAdapters());
+    setReady(true);
   }, []);
+
+  // The device platform, downloaded OEM version and saved preferences are only
+  // known in the browser. Keep the initial render consistent with the static page.
+  if (!ready) return <p role="status" className="text-surface-400">Loading settings…</p>;
 
   const applyThemePreview = (theme: CarDiagPreferences['theme']) => {
     const next = { ...preferences, theme };
     setPreferences(next);
     setHasChanges(true);
-    applyPreferences(next);
+    patchPreferences({ theme });
   };
 
-  const updatePreference = (category: keyof CarDiagPreferences, key: string, value: unknown) => {
-    setPreferences(prev => ({
-      ...prev,
-      [category]: typeof prev[category] === 'object' 
-        ? { ...prev[category], [key]: value }
-        : value
-    }));
+  const updatePreference = <K extends keyof CarDiagPreferences,>(category: K, value: CarDiagPreferences[K]) => {
+    setPreferences(prev => ({ ...prev, [category]: value }));
     setHasChanges(true);
   };
 
-  const updateNestedPreference = (
-    category: keyof CarDiagPreferences,
-    subcategory: string,
-    key: string,
-    value: unknown
+  const updateNestedPreference = <K extends 'notifications' | 'display' | 'obd', Field extends keyof CarDiagPreferences[K]>(
+    category: K, key: Field, value: CarDiagPreferences[K][Field]
   ) => {
     setPreferences(prev => ({
       ...prev,
-      [category]: {
-        ...(typeof prev[category] === 'object' ? prev[category] : {}),
-        [subcategory]: {
-          ...((prev[category] as any)?.[subcategory] || {}),
-          [key]: value
-        }
-      }
+      [category]: { ...prev[category], [key]: value },
     }));
     setHasChanges(true);
   };
@@ -96,7 +88,6 @@ export default function SettingsPage() {
   const savePreferences = async () => {
     setIsSaving(true);
     try {
-      persistPreferences(preferences);
       applyPreferences(preferences);
       setKnownAdapters(getKnownAdapters());
       setHasChanges(false);
@@ -156,7 +147,7 @@ export default function SettingsPage() {
   return (
     <div className="space-y-6 animate-fade-in">
       {/* Header */}
-      <div className="flex items-center justify-between">
+      <div className="flex flex-wrap items-center justify-between gap-3">
         <div>
           <h1 className="text-2xl font-bold text-white">Settings</h1>
           <p className="text-surface-400 text-sm mt-1">Configure your CarDiag Pro experience</p>
@@ -164,7 +155,7 @@ export default function SettingsPage() {
         <div className="flex items-center gap-3">
           {hasChanges && (
             <button
-              onClick={savePreferences}
+              type="submit" form="obd-settings"
               disabled={isSaving}
               className="btn-primary flex items-center gap-2 text-sm disabled:opacity-50"
             >
@@ -188,7 +179,7 @@ export default function SettingsPage() {
       </div>
 
       {/* Settings Grid */}
-      <div className="grid grid-cols-12 gap-6">
+      <div className="grid grid-cols-12 gap-y-6 lg:gap-x-6 [&>*]:min-w-0">
         {/* Appearance */}
         <div className="col-span-12 lg:col-span-4 glass-card p-5">
           <div className="flex items-center gap-3 mb-4">
@@ -226,7 +217,7 @@ export default function SettingsPage() {
               <label className="block text-sm font-medium text-surface-300 mb-2">Language</label>
               <select
                 value={preferences.language}
-                onChange={(e) => updatePreference('language', '', e.target.value)}
+                onChange={(e) => updatePreference('language', e.target.value)}
                 className="select-field w-full text-sm"
               >
                 <option value="en">English</option>
@@ -245,13 +236,13 @@ export default function SettingsPage() {
             <div>
               <label className="block text-sm font-medium text-surface-300 mb-2">Units</label>
               <div className="grid grid-cols-2 gap-2">
-                {[
+                {([
                   { value: 'metric', label: 'Metric (km, °C)' },
                   { value: 'imperial', label: 'Imperial (mi, °F)' },
-                ].map(({ value, label }) => (
+                ] as const).map(({ value, label }) => (
                   <button
                     key={value}
-                    onClick={() => updatePreference('units', '', value)}
+                    onClick={() => updatePreference('units', value)}
                     className={`px-3 py-2 rounded-lg border transition-all text-sm ${
                       preferences.units === value
                         ? 'bg-brand-500/20 border-brand-500'
@@ -274,28 +265,29 @@ export default function SettingsPage() {
           </div>
           
           <div className="space-y-3">
-            {[
+            {([
               { key: 'enabled', label: 'Enable Notifications', description: 'Show system notifications' },
               { key: 'maintenance', label: 'Maintenance Reminders', description: 'Alert for upcoming service' },
               { key: 'diagnostics', label: 'Diagnostic Alerts', description: 'New DTCs detected' },
               { key: 'connection', label: 'Connection Status', description: 'Adapter connect/disconnect' },
               { key: 'updates', label: 'App Updates', description: 'New versions available' },
-            ].map(({ key, label, description }) => (
+            ] as const).map(({ key, label, description }) => (
               <div key={key} className="flex items-center justify-between">
                 <div>
                   <p className="text-sm text-white">{label}</p>
                   <p className="text-xs text-surface-500">{description}</p>
                 </div>
                 <button
-                  onClick={() => updateNestedPreference('notifications', '', key, !preferences.notifications[key as keyof typeof preferences.notifications])}
+                  aria-label={label} aria-pressed={preferences.notifications[key]}
+                  onClick={() => updateNestedPreference('notifications', key, !preferences.notifications[key])}
                   className={`w-12 h-6 rounded-full transition-all ${
-                    preferences.notifications[key as keyof typeof preferences.notifications]
+                    preferences.notifications[key]
                       ? 'bg-brand-500'
                       : 'bg-surface-700'
                   }`}
                 >
                   <div className={`w-5 h-5 bg-white rounded-full transition-transform ${
-                    preferences.notifications[key as keyof typeof preferences.notifications] ? 'translate-x-6' : 'translate-x-0.5'
+                    preferences.notifications[key] ? 'translate-x-6' : 'translate-x-0.5'
                   }`} />
                 </button>
               </div>
@@ -311,51 +303,15 @@ export default function SettingsPage() {
           </div>
           
           <div className="space-y-4">
-            <div className="flex items-center justify-between">
-              <div>
-                <p className="text-sm text-white">Auto Backup</p>
-                <p className="text-xs text-surface-500">Automatically backup data</p>
-              </div>
-              <button
-                onClick={() => updateNestedPreference('data', '', 'autoBackup', !preferences.data.autoBackup)}
-                className={`w-12 h-6 rounded-full transition-all ${
-                  preferences.data.autoBackup ? 'bg-brand-500' : 'bg-surface-700'
-                }`}
-              >
-                <div className={`w-5 h-5 bg-white rounded-full transition-transform ${
-                  preferences.data.autoBackup ? 'translate-x-6' : 'translate-x-0.5'
-                }`} />
-              </button>
-            </div>
-
-            <div>
-              <label className="block text-sm font-medium text-surface-300 mb-2">Backup Interval</label>
-              <select
-                value={preferences.data.backupInterval}
-                onChange={(e) => updateNestedPreference('data', '', 'backupInterval', e.target.value)}
-                className="w-full px-3 py-2 bg-surface-800 border border-surface-700/30 rounded-lg text-white focus:outline-none focus:ring-2 focus:ring-brand-500"
-              >
-                <option value="daily">Daily</option>
-                <option value="weekly">Weekly</option>
-                <option value="monthly">Monthly</option>
-              </select>
-            </div>
-
-            <div>
-              <label className="block text-sm font-medium text-surface-300 mb-2">Data Retention</label>
-              <select
-                value={preferences.data.retentionDays}
-                onChange={(e) => updateNestedPreference('data', '', 'retentionDays', parseInt(e.target.value))}
-                className="w-full px-3 py-2 bg-surface-800 border border-surface-700/30 rounded-lg text-white focus:outline-none focus:ring-2 focus:ring-brand-500"
-              >
-                <option value="30">30 days</option>
-                <option value="90">90 days</option>
-                <option value="180">180 days</option>
-                <option value="365">1 year</option>
-                <option value="730">2 years</option>
-                <option value="3650">Forever</option>
-              </select>
-            </div>
+            <p className="text-sm text-surface-300">
+              Scans and maintenance records are saved on this device. Export both before clearing data or changing devices.
+            </p>
+            <Link href="/reports" className="btn-secondary flex items-center justify-center gap-2 text-sm">
+              <Database className="w-4 h-4" /> Manage scan backups
+            </Link>
+            <p className="text-xs text-surface-400">
+              Backups are manual. Scan files include vehicle identification numbers.
+            </p>
 
             <div className="pt-3 border-t border-surface-700/50 space-y-2">
               <button
@@ -394,14 +350,14 @@ export default function SettingsPage() {
             <div>
               <label className="block text-sm font-medium text-surface-300 mb-2">Dashboard Layout</label>
               <div className="grid grid-cols-3 gap-2">
-                {[
+                {([
                   { value: 'compact', label: 'Compact' },
                   { value: 'standard', label: 'Standard' },
                   { value: 'detailed', label: 'Detailed' },
-                ].map(({ value, label }) => (
+                ] as const).map(({ value, label }) => (
                   <button
                     key={value}
-                    onClick={() => updateNestedPreference('display', '', 'dashboardLayout', value)}
+                    onClick={() => updateNestedPreference('display', 'dashboardLayout', value)}
                     className={`px-3 py-2 rounded-lg border transition-all text-sm ${
                       preferences.display.dashboardLayout === value
                         ? 'bg-brand-500/20 border-brand-500'
@@ -417,14 +373,14 @@ export default function SettingsPage() {
             <div>
               <label className="block text-sm font-medium text-surface-300 mb-2">Refresh Rate</label>
               <div className="grid grid-cols-3 gap-2">
-                {[
+                {([
                   { value: 'fast', label: 'Fast' },
                   { value: 'normal', label: 'Normal' },
                   { value: 'slow', label: 'Slow' },
-                ].map(({ value, label }) => (
+                ] as const).map(({ value, label }) => (
                   <button
                     key={value}
-                    onClick={() => updateNestedPreference('display', '', 'refreshRate', value)}
+                    onClick={() => updateNestedPreference('display', 'refreshRate', value)}
                     className={`px-3 py-2 rounded-lg border transition-all text-sm ${
                       preferences.display.refreshRate === value
                         ? 'bg-brand-500/20 border-brand-500'
@@ -437,22 +393,23 @@ export default function SettingsPage() {
               </div>
             </div>
 
-            {[
+            {([
               { key: 'showTooltips', label: 'Show Tooltips' },
               { key: 'animations', label: 'Enable Animations' },
-            ].map(({ key, label }) => (
+            ] as const).map(({ key, label }) => (
               <div key={key} className="flex items-center justify-between">
                 <p className="text-sm text-white">{label}</p>
                 <button
-                  onClick={() => updateNestedPreference('display', '', key, !preferences.display[key as keyof typeof preferences.display])}
+                  aria-label={label} aria-pressed={preferences.display[key]}
+                  onClick={() => updateNestedPreference('display', key, !preferences.display[key])}
                   className={`w-12 h-6 rounded-full transition-all ${
-                    preferences.display[key as keyof typeof preferences.display]
+                    preferences.display[key]
                       ? 'bg-brand-500'
                       : 'bg-surface-700'
                   }`}
                 >
                   <div className={`w-5 h-5 bg-white rounded-full transition-transform ${
-                    preferences.display[key as keyof typeof preferences.display] ? 'translate-x-6' : 'translate-x-0.5'
+                    preferences.display[key] ? 'translate-x-6' : 'translate-x-0.5'
                   }`} />
                 </button>
               </div>
@@ -467,19 +424,19 @@ export default function SettingsPage() {
             <h2 className="section-title">OBD Settings</h2>
           </div>
           
-          <div className="space-y-4">
+          <form id="obd-settings" className="space-y-4" onSubmit={event => { event.preventDefault(); void savePreferences(); }}>
             <SettingsToggle
               label="Auto Connect"
               description="Reconnect to preferred or last adapter on launch"
               checked={preferences.obd.autoConnect}
-              onChange={(v) => updateNestedPreference('obd', '', 'autoConnect', v)}
+              onChange={(v) => updateNestedPreference('obd', 'autoConnect', v)}
             />
 
             <div>
               <label className="block text-sm font-medium text-surface-300 mb-2">Preferred adapter</label>
               <select
                 value={preferences.obd.preferredAdapter}
-                onChange={(e) => updateNestedPreference('obd', '', 'preferredAdapter', e.target.value)}
+                onChange={(e) => updateNestedPreference('obd', 'preferredAdapter', e.target.value)}
                 className="select-field w-full text-sm"
               >
                 <option value="">Any — use last connected</option>
@@ -497,9 +454,9 @@ export default function SettingsPage() {
             <div>
               <label className="block text-sm font-medium text-surface-300 mb-2">Scan Interval (ms)</label>
               <input
-                type="number"
-                value={preferences.obd.scanInterval}
-                onChange={(e) => updateNestedPreference('obd', '', 'scanInterval', parseInt(e.target.value))}
+                type="number" required
+                value={Number.isFinite(preferences.obd.scanInterval) ? preferences.obd.scanInterval : ''}
+                onChange={(e) => updateNestedPreference('obd', 'scanInterval', e.target.valueAsNumber)}
                 className="w-full px-3 py-2 bg-surface-800 border border-surface-700/30 rounded-lg text-white focus:outline-none focus:ring-2 focus:ring-brand-500"
                 min="100"
                 max="10000"
@@ -510,10 +467,10 @@ export default function SettingsPage() {
             <div>
               <label className="block text-sm font-medium text-surface-300 mb-2">Command timeout (ms)</label>
               <input
-                type="number"
-                value={preferences.obd.timeout}
+                type="number" required
+                value={Number.isFinite(preferences.obd.timeout) ? preferences.obd.timeout : ''}
                 onChange={(e) =>
-                  updateNestedPreference('obd', '', 'timeout', parseInt(e.target.value, 10) || 5000)
+                  updateNestedPreference('obd', 'timeout', e.target.valueAsNumber)
                 }
                 className="input-field w-full text-sm"
                 min={1000}
@@ -525,16 +482,16 @@ export default function SettingsPage() {
             <div>
               <label className="block text-sm font-medium text-surface-300 mb-2">Retry Attempts</label>
               <input
-                type="number"
-                value={preferences.obd.retryAttempts}
-                onChange={(e) => updateNestedPreference('obd', '', 'retryAttempts', parseInt(e.target.value))}
+                type="number" required
+                value={Number.isFinite(preferences.obd.retryAttempts) ? preferences.obd.retryAttempts : ''}
+                onChange={(e) => updateNestedPreference('obd', 'retryAttempts', e.target.valueAsNumber)}
                 className="w-full px-3 py-2 bg-surface-800 border border-surface-700/30 rounded-lg text-white focus:outline-none focus:ring-2 focus:ring-brand-500"
                 min="0"
                 max="10"
                 step="1"
               />
             </div>
-          </div>
+          </form>
         </div>
 
         <AISettingsCard />
