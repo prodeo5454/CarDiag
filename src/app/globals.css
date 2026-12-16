@@ -285,3 +285,33 @@
   from { opacity: 0; transform: scale(0.95); }
   to { opacity: 1; transform: scale(1); }
 }
+
+@media print {
+  body:has(.report-details) {
+    background: white !important;
+  }
+  body:has(.report-details) :is(aside, nav, [data-sonner-toaster], main ~ *) {
+    display: none !important;
+  }
+  body:has(.report-details) main {
+    margin: 0 !important;
+  }
+  .report-page, .report-panels {
+    display: block;
+    animation: none !important;
+  }
+  .report-details, .report-details * {
+    color: #111827 !important;
+    border-color: #cbd5e1 !important;
+    box-shadow: none !important;
+    background: white !important;
+    backdrop-filter: none !important;
+  }
+  .report-details {
+    padding: 0;
+    border: none;
+  }
+  .report-details h3 {
+    break-after: avoid;
+  }
+}

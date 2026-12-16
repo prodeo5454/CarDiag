@@ -30,6 +30,7 @@ import { DiagnosticWorkflows } from '@/lib/obd/diagnostic-workflows';
 import { EVPIDSupport } from '@/lib/obd/ev-pids';
 import { J1939Protocol } from '@/lib/obd/j1939-protocol';
 import { VehicleManager } from '@/lib/vehicle-manager';
+import { captureScan, codeGroups, codesIn, sensorKeys, sensors, scanIdentity } from '@/lib/scan-reports';
 import {
   COVERAGE_STATS,
   getCoverageLabel,
@@ -44,11 +45,8 @@ type Tab = 'ai' | 'ev' | 'workflows' | 'commercial' | 'coverage';
 export default function AdvancedDiagnosticsHub() {
   const {
     connectionState,
-    readDTCs,
-    readPendingDTCs,
-    readPermanentDTCs,
+    manager,
     readPIDValue,
-    getSupportedPIDs,
     sendCommand,
     liveReadings,
   } = useOBD();
@@ -64,7 +62,16 @@ export default function AdvancedDiagnosticsHub() {
   const [j1939Samples, setJ1939Samples] = useState<Array<{ label: string; value: string }>>([]);
   const [j1939Log, setJ1939Log] = useState<string[]>([]);
 
-  const activeVehicle = VehicleManager.getActiveVehicle();
+  const [coverageWarning, setCoverageWarning] = useState('');
+  const identity = scanIdentity(connectionState.vin, VehicleManager.getVehicles(), VehicleManager.getActiveVehicle());
+  const activeVehicle = identity.vehicleId ? VehicleManager.getVehicle(identity.vehicleId) : null;
+  useEffect(() => {
+    if (!isConnected) {
+      setAnalysis(null);
+      setCoverageWarning('');
+      setEvReadings({});
+    }
+  }, [isConnected]);
   const powertrain = inferPowertrain(activeVehicle?.fuelType, activeVehicle?.make);
   const coverage = getVehicleCoverage(powertrain);
   const evManufacturer = activeVehicle?.make || '';
@@ -78,39 +85,46 @@ export default function AdvancedDiagnosticsHub() {
   ];
 
   const runAIAnalysis = useCallback(async () => {
+    if (!isConnected || analyzing) return;
+    setAnalysis(null);
+    setCoverageWarning('');
     setAnalyzing(true);
+    const session = manager.getSessionId();
     try {
-      let stored: string[] = [];
-      let pending: string[] = [];
-      let permanent: string[] = [];
-
-      if (isConnected) {
-        [stored, pending, permanent] = await Promise.all([
-          readDTCs(),
-          readPendingDTCs(),
-          readPermanentDTCs(),
-        ]);
+      const scan = await captureScan(manager, VehicleManager.getVehicles(), activeVehicle);
+      if (scan.unavailable?.length) {
+        setCoverageWarning(`Partial scan. Unavailable code lists · ${scan.unavailable.map(k => codeGroups[k]).join(', ')}`);
+        if (!codesIn(scan).size) {
+          toast.error('Insufficient data for analysis. Check the adapter and retry.');
+          return;
+        }
       }
-
+      const vehicle = scan.vehicleId ? VehicleManager.getVehicle(scan.vehicleId) : null;
       const liveData: Record<string, number> = {};
       liveReadings.forEach((r, pid) => {
         liveData[pid] = r.value;
       });
 
+      for (const key of sensorKeys) {
+        const value = scan.sensorData[key];
+        if (value != null) liveData[sensors[key][0]] = value;
+      }
+
       const result = await DiagnosticAI.analyze({
-        storedDtcs: stored,
-        pendingDtcs: pending,
-        permanentDtcs: permanent,
+        unavailableLists: scan.unavailable?.map(key => codeGroups[key]),
+        storedDtcs: scan.codesStored,
+        pendingDtcs: scan.codesPending,
+        permanentDtcs: scan.codesPermanent,
         liveData,
         evReadings,
-        vehicle: activeVehicle
+        vehicle: vehicle
           ? {
-              make: activeVehicle.make,
-              model: activeVehicle.model,
-              year: activeVehicle.year,
-              fuelType: activeVehicle.fuelType,
-              mileage: activeVehicle.currentMileage,
-              vin: activeVehicle.vin,
+              make: vehicle.make,
+              model: vehicle.model,
+              year: vehicle.year,
+              fuelType: vehicle.fuelType,
+              mileage: vehicle.currentMileage,
+              vin: vehicle.vin,
             }
           : connectionState.vin
             ? { make: 'Unknown', model: 'Unknown', year: new Date().getFullYear(), vin: connectionState.vin }
@@ -119,6 +133,7 @@ export default function AdvancedDiagnosticsHub() {
         voltage: connectionState.voltage || undefined,
       });
 
+      if (!manager.isConnected() || manager.getSessionId() !== session) return;
       setAnalysis(result);
       toast.success(`AI analysis complete (${result.aiMode} engine)`);
     } catch (err) {
@@ -128,9 +143,8 @@ export default function AdvancedDiagnosticsHub() {
     }
   }, [
     isConnected,
-    readDTCs,
-    readPendingDTCs,
-    readPermanentDTCs,
+    analyzing,
+    manager,
     liveReadings,
     evReadings,
     activeVehicle,
@@ -225,8 +239,7 @@ export default function AdvancedDiagnosticsHub() {
               Advanced Diagnostics
             </h1>
             <p className="text-surface-400 text-sm mt-2 max-w-2xl">
-              AI-powered analysis, full EV/hybrid HV stack, guided workflows, and J1939 commercial —
-              universal coverage beyond dealer scan tools.
+              AI-powered analysis, full EV/hybrid data, guided workflows and J1939 tools. Coverage varies by vehicle and adapter.
             </p>
           </div>
           <div className="flex flex-wrap gap-2">
@@ -237,7 +250,7 @@ export default function AdvancedDiagnosticsHub() {
             )}
             <button
               onClick={runAIAnalysis}
-              disabled={analyzing}
+              disabled={!isConnected || analyzing}
               className="btn-primary flex items-center gap-2 text-sm px-5 py-2.5 glow-brand"
             >
               {analyzing ? (
@@ -263,6 +276,7 @@ export default function AdvancedDiagnosticsHub() {
             )}
           </div>
 
+          {coverageWarning && <p className="text-sm text-warning" role="status">{coverageWarning}</p>}
           {!analysis && !analyzing && (
             <div className="glass-card p-12 text-center">
               <Brain className="w-14 h-14 text-brand-400/50 mx-auto mb-4" />
@@ -561,6 +575,3 @@ export default function AdvancedDiagnosticsHub() {
     </div>
   );
 }
-
-
-

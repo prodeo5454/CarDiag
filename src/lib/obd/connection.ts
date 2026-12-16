@@ -1,3 +1,5 @@
+import { readPayloads } from './response';
+import { combineMonitorStatus } from './monitor-status';
 import type {
   OBDAdapter,
   OBDConnectionState,
@@ -9,6 +11,7 @@ import type {
 import {
   getInitSequence,
   parseELMResponse,
+  parseHexBytes,
   isELMError,
   parseVoltage,
   parseProtocolNumber,
@@ -84,6 +87,7 @@ export class OBDConnectionManager {
   private readBuffer = '';
   private readResolve: ((value: string) => void) | null = null;
   private connected = false;
+  private session = 0;
   private readLoopRunning = false;
   private commandLock = false;
 
@@ -110,6 +114,10 @@ export class OBDConnectionManager {
 
   getState(): OBDConnectionState {
     return { ...this.state };
+  }
+
+  getSessionId(): number {
+    return this.session;
   }
 
   isConnected(): boolean {
@@ -389,6 +397,12 @@ export class OBDConnectionManager {
   // ─── Connect ──────────────────────────────────────────────────────────
 
   async connect(adapter: OBDAdapter): Promise<boolean> {
+    this.session++;
+    this.state.vin = null;
+    this.state.protocol = null;
+    this.state.voltage = null;
+    this.state.supportedPIDs = [];
+    this.state.ecuAddresses = [];
     this.state.status = 'connecting';
     this.state.adapter = adapter;
     this.state.error = null;
@@ -733,12 +747,7 @@ export class OBDConnectionManager {
     return new Promise<string>((resolve, reject) => {
       const timer = setTimeout(() => {
         this.readResolve = null;
-        // Return what we have even on timeout
-        if (this.readBuffer.length > 0) {
-          resolve(this.readBuffer);
-        } else {
-          reject(new Error(`Timeout waiting for response`));
-        }
+        reject(new Error('Timeout waiting for a complete adapter response'));
       }, timeout);
 
       this.readResolve = (buf: string) => {
@@ -760,15 +769,18 @@ export class OBDConnectionManager {
   async sendCommand(command: string, timeout: number = 5000): Promise<string> {
     if (!this.connected) throw new Error('Not connected to adapter');
 
+    const session = this.session;
     // Simple lock to prevent interleaved commands
     while (this.commandLock) {
       await new Promise(r => setTimeout(r, 10));
     }
+    if (!this.connected || session !== this.session) throw new Error('Connection changed');
     this.commandLock = true;
 
     try {
       const start = Date.now();
       const raw = await this.sendRaw(command + '\r', timeout);
+      if (!this.connected || session !== this.session) throw new Error('Connection changed');
       this.state.latency = Date.now() - start;
       this.state.lastActivity = Date.now();
 
@@ -895,22 +907,17 @@ export class OBDConnectionManager {
       this.failInitStep('VIN not supported by this ECU');
     }
 
-    // Step 7: Detect ECU addresses (turn headers on temporarily)
+    // Step 7: Detect addresses from the actual response headers
     this.addInitStep('Detecting ECU addresses');
     try {
       await this.sendCommand('ATH1', 1000);
       const ecuResp = await this.sendCommand('0100', 5000);
-      const lines = ecuResp.split('\n').filter(l => l.trim().length > 0);
-      const addrs: string[] = [];
-      for (const line of lines) {
-        const match = line.match(/^([0-9A-F]{3})/i);
-        if (match && !addrs.includes(match[1])) addrs.push(match[1]);
-      }
-      this.state.ecuAddresses = addrs.length > 0 ? addrs : ['7E8'];
-      this.updateInitStep(addrs.length > 0 ? addrs.join(', ') : 'Default ECU');
+      const addresses = readPayloads(ecuResp, '0100').map(r => r.address).filter(Boolean);
+      this.state.ecuAddresses = Array.from(new Set(addresses));
+      this.updateInitStep(this.state.ecuAddresses.join(', ') || 'Addresses unavailable');
     } catch {
-      this.state.ecuAddresses = ['7E8'];
-      this.updateInitStep('Default ECU (7E8)');
+      this.state.ecuAddresses = [];
+      this.failInitStep('Addresses unavailable');
     }
   }
 
@@ -918,34 +925,13 @@ export class OBDConnectionManager {
 
   async readPID(mode: string, pid: string): Promise<number[]> {
     const response = await this.sendCommand(`${mode}${pid}`);
-    const cleaned = response.replace(/[\s\r\n]/g, '');
-
-    // Multi-ECU: may have multiple responses, take first valid
-    const lines = response.split('\n').filter(l => l.trim().length > 0);
-    for (const line of lines) {
-      const hex = line.replace(/[\s]/g, '');
-      // Find the mode+40 response marker (e.g. "41" for mode "01")
-      const modeResp = (parseInt(mode, 16) + 0x40).toString(16).toUpperCase().padStart(2, '0');
-      const markerIdx = hex.toUpperCase().indexOf(modeResp + pid.toUpperCase());
-      if (markerIdx !== -1) {
-        const dataHex = hex.substring(markerIdx + modeResp.length + pid.length);
-        const bytes: number[] = [];
-        for (let i = 0; i < dataHex.length; i += 2) {
-          const val = parseInt(dataHex.substring(i, i + 2), 16);
-          if (!isNaN(val)) bytes.push(val);
-        }
-        return bytes;
+    const marker = (parseInt(mode, 16) + 0x40).toString(16).toUpperCase() + pid.toUpperCase();
+    for (const { data } of readPayloads(response, (mode + pid).toUpperCase())) {
+      if (data.startsWith(marker) && data.length > marker.length) {
+        return parseHexBytes(data.slice(marker.length));
       }
     }
-
-    // Fallback: skip first 4 chars
-    const dataHex = cleaned.substring(4);
-    const bytes: number[] = [];
-    for (let i = 0; i < dataHex.length; i += 2) {
-      const val = parseInt(dataHex.substring(i, i + 2), 16);
-      if (!isNaN(val)) bytes.push(val);
-    }
-    return bytes;
+    throw new Error('No matching PID response');
   }
 
   // ─── Read Real PID with Definition ────────────────────────────────────
@@ -984,27 +970,23 @@ export class OBDConnectionManager {
 
   async readDTCs(): Promise<string[]> {
     const response = await this.sendCommand('03', 10000);
-    return parseDTCCodes(response);
+    return parseDTCCodes(response, '03');
   }
 
   async readPendingDTCs(): Promise<string[]> {
     const response = await this.sendCommand('07', 10000);
-    return parseDTCCodes(response);
+    return parseDTCCodes(response, '07');
   }
 
   async readPermanentDTCs(): Promise<string[]> {
-    try {
-      const response = await this.sendCommand('0A', 10000);
-      return parseDTCCodes(response);
-    } catch {
-      return [];
-    }
+    const response = await this.sendCommand('0A', 10000);
+    return parseDTCCodes(response, '0A');
   }
 
   async clearDTCs(): Promise<boolean> {
     try {
-      await this.sendCommand('04', 10000);
-      return true;
+      const response = await this.sendCommand('04', 10000);
+      return readPayloads(response, '04').every(({ data }) => data === '44');
     } catch {
       return false;
     }
@@ -1018,39 +1000,18 @@ export class OBDConnectionManager {
 
   // ─── Read I/M Readiness Monitors ─────────────────────────────────────
 
-  async readIMReadiness(): Promise<{ name: string; available: boolean; complete: boolean }[]> {
+  async readMonitorStatus() {
+    const response = await this.sendCommand('0101');
+    const replies = readPayloads(response, '0101').map(({ data }) => {
+      if (!data.startsWith('4101')) throw new Error('Unexpected monitor response');
+      return parseHexBytes(data.slice(4));
+    });
+    return combineMonitorStatus(replies);
+  }
+
+  async readIMReadiness() {
     try {
-      const bytes = await this.readPID('01', '01');
-      if (bytes.length < 4) return [];
-
-      const milOn = !!(bytes[0] & 0x80);
-      const dtcCount = bytes[0] & 0x7F;
-
-      // bytes[1] = supported/complete for spark ignition
-      const monitors = [
-        { name: 'Misfire', bit: 0 },
-        { name: 'Fuel System', bit: 1 },
-        { name: 'Components', bit: 2 },
-        { name: 'Catalyst', bit: 0 },
-        { name: 'Heated Catalyst', bit: 1 },
-        { name: 'Evaporative System', bit: 2 },
-        { name: 'Secondary Air', bit: 3 },
-        { name: 'A/C Refrigerant', bit: 4 },
-        { name: 'Oxygen Sensor', bit: 5 },
-        { name: 'Oxygen Sensor Heater', bit: 6 },
-        { name: 'EGR System', bit: 7 },
-      ];
-
-      return monitors.map((m, i) => {
-        const byteIdx = i < 3 ? 1 : 2;
-        const compByteIdx = i < 3 ? 1 : 3;
-        const bitOffset = i < 3 ? m.bit : m.bit;
-        return {
-          name: m.name,
-          available: !!(bytes[byteIdx] & (1 << bitOffset)),
-          complete: !(bytes[compByteIdx] & (1 << (bitOffset + (i < 3 ? 4 : 0)))),
-        };
-      });
+      return (await this.readMonitorStatus()).monitors;
     } catch {
       return [];
     }
@@ -1059,6 +1020,7 @@ export class OBDConnectionManager {
   // ─── Disconnect & Cleanup ─────────────────────────────────────────────
 
   async disconnect(): Promise<void> {
+    this.session++;
     this.connected = false;
     this.readLoopRunning = false;
     this.readResolve = null;

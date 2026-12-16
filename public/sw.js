@@ -1,10 +1,10 @@
-// Service worker for CarDiag PWA (precache only URLs that exist; Next hashed assets are cached at runtime)
+// CarDiag PWA offline cache
 const CACHE_NAME = 'cardiag-v2-0-3';
 const STATIC_CACHE = 'cardiag-static-v2-0-3';
 const DYNAMIC_CACHE = 'cardiag-dynamic-v2-0-3';
 const API_CACHE = 'cardiag-api-v2-0-3';
 
-const STATIC_ASSETS = [
+const PAGES = [
   '/',
   '/advanced',
   '/programming',
@@ -16,6 +16,9 @@ const STATIC_ASSETS = [
   '/analytics',
   '/settings',
   '/connection',
+];
+const STATIC_ASSETS = [
+  ...PAGES,
   '/offline.html',
   '/manifest.json',
   '/icons/icon-192x192.svg',
@@ -25,18 +28,24 @@ const STATIC_ASSETS = [
   '/data/nhtsa/makes.json',
 ];
 
-// Install event - cache static assets
-self.addEventListener('install', (event) => {
-  console.log('Service Worker: Installing...');
-  
-  event.waitUntil(
-    caches.open(STATIC_CACHE)
-      .then(cache => {
-        console.log('Service Worker: Caching static assets');
-        return cache.addAll(STATIC_ASSETS);
-      })
-      .then(() => self.skipWaiting())
-  );
+// The first document is loaded before this worker takes control. Cache the
+// scripts and styles referenced by the built pages without forcing a reload.
+async function precacheApp() {
+  const cache = await caches.open(STATIC_CACHE);
+  await cache.addAll(STATIC_ASSETS);
+  const assets = new Set();
+  await Promise.all(PAGES.map(async path => {
+    const page = await cache.match(path);
+    if (!page) return;
+    const html = await page.text();
+    const links = html.matchAll(/(?:src|href)="(\/_next\/static\/[\w/-]+\.(?:js|css))"/g);
+    for (const [, url] of links) assets.add(url);
+  }));
+  await cache.addAll([...assets]);
+}
+
+self.addEventListener('install', event => {
+  event.waitUntil(precacheApp().then(() => self.skipWaiting()));
 });
 
 // Activate event - clean up old caches
@@ -82,7 +91,8 @@ self.addEventListener('fetch', (event) => {
     }
   }
   // Handle POST requests (API calls)
-  else if (request.method === 'POST') {
+  // Never queue requests containing credentials or calls to third-party services.
+  else if (request.method === 'POST' && url.origin === self.location.origin && !request.headers.has('Authorization')) {
     event.respondWith(handlePostRequest(request));
   }
 });

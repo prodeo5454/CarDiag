@@ -30,48 +30,18 @@ export default function PWAProvider({ children }: { children: React.ReactNode })
       setIsInstalled(isInStandaloneMode);
     };
 
-    // Register service worker (web/PWA only — Capacitor Android uses bundled assets)
-    const registerServiceWorker = async () => {
-      if (Capacitor.isNativePlatform()) return;
-      if ('serviceWorker' in navigator) {
-        try {
-          const registration = await navigator.serviceWorker.register('/sw.js', {
-            scope: '/'
-          });
-
-          console.log('Service Worker registered:', registration);
-
-          // Listen for service worker updates
-          registration.addEventListener('updatefound', () => {
-            const newWorker = registration.installing;
-            if (newWorker) {
-              newWorker.addEventListener('statechange', () => {
-                if (newWorker.state === 'installed' && navigator.serviceWorker.controller) {
-                  // New content is available
-                  toast.info('App update available!', {
-                    description: 'A new version of CarDiag is ready to install.',
-                    action: {
-                      label: 'Update',
-                      onClick: () => {
-                        newWorker.postMessage({ type: 'SKIP_WAITING' });
-                        window.location.reload();
-                      }
-                    }
-                  });
-                }
-              });
-            }
-          });
-
-          // Listen for controller changes
-          navigator.serviceWorker.addEventListener('controllerchange', () => {
-            window.location.reload();
-          });
-
-        } catch (error) {
-          console.error('Service Worker registration failed:', error);
-        }
+    // A controller also takes over on first install. Never interrupt a scan or
+    // disconnect the adapter to apply an update in the middle of a session.
+    const worker = Capacitor.isNativePlatform() ? undefined : navigator.serviceWorker;
+    let controlled = !!worker?.controller;
+    const handleControllerChange = () => {
+      if (controlled && worker?.controller) {
+        toast.info('CarDiag update ready', {
+          description: 'Finish your scan and save your work before reloading.',
+          action: { label: 'Reload', onClick: () => window.location.reload() },
+        });
       }
+      controlled = !!worker?.controller;
     };
 
     // Listen for beforeinstallprompt event (Chromium PWA install)
@@ -111,7 +81,12 @@ export default function PWAProvider({ children }: { children: React.ReactNode })
 
     // Initialize
     checkInstalled();
-    registerServiceWorker();
+    if (worker) {
+      worker.addEventListener('controllerchange', handleControllerChange);
+      worker.register('/sw.js', { scope: '/' }).catch(error => {
+        console.error('Service Worker registration failed:', error);
+      });
+    }
 
     void loadOEMDatabase().then(async (data) => {
       if (data?.stats) {
@@ -135,6 +110,7 @@ export default function PWAProvider({ children }: { children: React.ReactNode })
     setIsOnline(navigator.onLine);
 
     return () => {
+      worker?.removeEventListener('controllerchange', handleControllerChange);
       window.removeEventListener('beforeinstallprompt', handleBeforeInstallPrompt);
       window.removeEventListener('appinstalled', handleAppInstalled);
       window.removeEventListener('online', handleOnline);

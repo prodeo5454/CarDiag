@@ -1,4 +1,4 @@
-import { describe, it, expect } from 'vitest';
+import { describe, it, expect, vi } from 'vitest';
 import { DiagnosticAI } from './diagnostic-ai';
 
 describe('DiagnosticAI.runExpertAnalysis', () => {
@@ -28,4 +28,29 @@ describe('DiagnosticAI.runExpertAnalysis', () => {
     expect(result.powertrain).toBe('electric');
     expect(result.evInsights).toBeDefined();
   });
+});
+
+it('excludes the VIN from the optional cloud prompt while retaining code coverage', async () => {
+  const vin = '1ABCDEF23GH456789';
+  const fetchMock = vi.fn().mockResolvedValue({ ok: false, status: 503 });
+  vi.stubGlobal('fetch', fetchMock);
+  vi.stubGlobal('window', {});
+  vi.stubGlobal('localStorage', { getItem: () => JSON.stringify({
+    enableCloudAI: true, apiKey: 'fixture-only', apiBaseUrl: 'https://example.invalid/v1',
+  }) });
+  try {
+    const result = await DiagnosticAI.analyze({
+      vehicle: { vin, make: 'Nissan', model: 'Altima', year: 2002 },
+      storedDtcs: ['P0133'], pendingDtcs: ['P0133'], permanentDtcs: [], unavailableLists: ['Permanent'],
+    });
+    expect(fetchMock).toHaveBeenCalledTimes(1);
+    const body = fetchMock.mock.calls[0][1].body;
+    expect(body).not.toContain(vin);
+    expect(body).toContain('Nissan');
+    expect(body).toContain('Permanent');
+    expect(result.aiMode).toBe('expert');
+    expect(result.summary).toContain('1 code');
+  } finally {
+    vi.unstubAllGlobals();
+  }
 });

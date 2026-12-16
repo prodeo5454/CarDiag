@@ -1,3 +1,4 @@
+import { readPayloads } from './response';
 import type { OBDPIDDefinition } from '@/types';
 
 // ─── Standard OBD-II PIDs (Mode 01) ─────────────────────────────────────────
@@ -191,16 +192,21 @@ export const PID_SUPPORT_COMMANDS = [
 ];
 
 export function parseSupportedPIDs(response: string, startPID: number): string[] {
-  const bytes = response.replace(/[\s41]/g, '').match(/.{1,2}/g);
-  if (!bytes || bytes.length < 4) return [];
-  const supported: string[] = [];
-  for (let i = 0; i < 4; i++) {
-    const byte = parseInt(bytes[i], 16);
-    for (let bit = 7; bit >= 0; bit--) {
-      if (byte & (1 << bit)) {
-        const pid = startPID + (i * 8) + (7 - bit);
-        supported.push(pid.toString(16).padStart(2, '0').toUpperCase());
+  const base = (startPID - 1).toString(16).padStart(2, '0').toUpperCase();
+  let mask = 0;
+  try {
+    for (const { data } of readPayloads(response, '01' + base)) {
+      if (data.startsWith('41' + base) && data.length === 12) {
+        mask |= parseInt(data.slice(4), 16);
       }
+    }
+  } catch {
+    return [];
+  }
+  const supported: string[] = [];
+  for (let bit = 0; bit < 32; bit++) {
+    if (mask & (1 << (31 - bit))) {
+      supported.push((startPID + bit).toString(16).padStart(2, '0').toUpperCase());
     }
   }
   return supported;
@@ -215,18 +221,28 @@ const DTC_FIRST_CHAR: Record<string, string> = {
   'C': 'U0', 'D': 'U1', 'E': 'U2', 'F': 'U3',
 };
 
-export function parseDTCCodes(response: string): string[] {
-  const cleaned = response.replace(/[\s\r\n43]/g, '');
-  const codes: string[] = [];
-  for (let i = 0; i < cleaned.length; i += 4) {
-    const codeHex = cleaned.substring(i, i + 4);
-    if (codeHex.length < 4 || codeHex === '0000') continue;
-    const firstChar = DTC_FIRST_CHAR[codeHex.charAt(0).toUpperCase()];
-    if (firstChar) {
-      codes.push(firstChar + codeHex.substring(1).toUpperCase());
+export function parseDTCCodes(response: string, mode?: '03' | '07' | '0A'): string[] {
+  const codes = new Set<string>();
+  const expected = mode && { '03': '43', '07': '47', '0A': '4A' }[mode];
+  for (const { data, can } of readPayloads(response, mode)) {
+    const service = data.slice(0, 2);
+    if (!['43', '47', '4A'].includes(service) || (expected && service !== expected)) {
+      throw new Error('Unexpected diagnostic service response');
+    }
+    // ISO 15765 adds a count byte before its pairs. Headerless replies can
+    // be distinguished by length since legacy payloads only contain pairs.
+    const counted = can || data.length % 4 === 0;
+    const pairs = data.slice(counted ? 4 : 2);
+    if (pairs.length % 4 || (counted ? parseInt(data.slice(2, 4), 16) !== pairs.length / 4 : !pairs)) {
+      throw new Error('Incomplete diagnostic code list');
+    }
+    for (let i = 0; i < pairs.length; i += 4) {
+      const pair = pairs.slice(i, i + 4);
+      if (counted && pair === '0000') throw new Error('Invalid counted diagnostic code');
+      if (pair !== '0000') codes.add(DTC_FIRST_CHAR[pair[0]] + pair.slice(1));
     }
   }
-  return codes;
+  return Array.from(codes);
 }
 
 // ─── Fuel Type Decoder ──────────────────────────────────────────────────────
