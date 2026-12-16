@@ -5,7 +5,7 @@ import { decodeMonitorStatus } from './obd/monitor-status';
 import { Analytics } from './analytics';
 import { VehicleManager, type Vehicle } from './vehicle-manager';
 import {
-  captureScan, codesIn, compareScans, importReports, loadReports, REPORTS_KEY, saveReport, scanIdentity,
+  captureScan, codesIn, compareScans, importReports, loadReports, pendingReport, REPORTS_KEY, saveReport, scanIdentity,
   type ScanReport,
 } from './scan-reports';
 import { reportText } from './scan-export';
@@ -142,6 +142,20 @@ describe('scan history', () => {
     expect(() => importReports({ reports: [another, { ...scan, vin: secondVin }] }, storage)).toThrow(/Conflicting/);
     expect(() => importReports({ reports: [another, { ...scan, codesPending: [123] }] }, storage)).toThrow(/invalid/);
     expect(loadReports(storage).reports).toEqual([scan]);
+  });
+
+  it('retains a scan after a failed save until its full contents have been restored', async () => {
+    const scan = await captureScan(adapter(), [vehicle], vehicle);
+    const storage = storageStub();
+    const earlier = { ...scan, id: 'older', timestamp: scan.timestamp - 1 };
+    saveReport(earlier, storage);
+    const { reports } = loadReports(storage);
+    expect(pendingReport([], scan)).toBe(scan);
+    expect(pendingReport(reports, scan)).toBe(scan);
+    expect(pendingReport([{ ...scan, vin: secondVin }], scan)).toBe(scan);
+    const backup = JSON.stringify({ reports: [scan, ...reports] });
+    expect(importReports(JSON.parse(backup), storage)).toEqual({ added: 1, duplicates: 1 });
+    expect(pendingReport(loadReports(storage).reports, scan)).toBeUndefined();
   });
 
   it('recovers a single Diagnostics download and recognizes a later history backup as a duplicate', async () => {

@@ -108,6 +108,8 @@ See [ANDROID.md](ANDROID.md) for Play Store signing and [CHANGELOG.md](CHANGELOG
 3. Open **Reports** to search by VIN, vehicle or code. Select a scan and choose a previous scan in **Compare scans**. Only lists read successfully in both scans are compared. A code that disappears is not evidence of a successful repair on its own.
 4. Use **Text** or the browser’s **Print / PDF** dialog for a single report. **Export scans** saves the entire scan history as JSON, including VINs. **Import scans** accepts history backups and single JSON downloads from **Diagnostics**, skips identical entries and rejects malformed files or conflicting IDs. Maintenance backups remain separate in **Settings**.
 
+If storage fills up, choose **Export** in Diagnostics or **Export scans** in Reports before leaving the page. The Reports backup includes the unsaved scan. After freeing space, use **Import scans** to recover it.
+
 **Partial scans** show unavailable lists explicitly. The estimated score is withheld when a list or readiness data is missing. A scan score is a heuristic and cannot certify roadworthiness. Historical reports from older decoders remain marked as legacy and are excluded from comparisons. Rescan before relying on an old code.
 
 **Clearing** requires a saved scan, a stored or pending code and confirmation. A positive response acknowledges the request. Scan again to see what remains. The distance displayed in Maintenance is the distance since codes were cleared. It does not change the odometer. If an earlier release added this reading to mileage, check the profile against the vehicle.

@@ -7,7 +7,7 @@ import { toast } from 'sonner';
 import { cn } from '@/lib/utils';
 import { useOBD } from '@/lib/obd/OBDContext';
 import { useScan } from '@/lib/use-scan';
-import { codesIn, importReports, loadReports, REPORTS_KEY, type ScanReport } from '@/lib/scan-reports';
+import { codesIn, importReports, loadReports, pendingReport, REPORTS_KEY, type ScanReport } from '@/lib/scan-reports';
 import { downloadReport } from '@/lib/scan-export';
 import { APP_VERSION } from '@/lib/app-info';
 import { loadOEMDatabase } from '@/lib/oem-database';
@@ -15,8 +15,9 @@ import ReportDetails from '@/components/reports/ReportDetails';
 
 export default function ReportsPage() {
   const { connectionState } = useOBD();
-  const { start, scanning, error, report, saved } = useScan();
+  const { start, scanning, error } = useScan();
   const [history, setHistory] = useState<ScanReport[]>([]);
+  const [unsaved, setUnsaved] = useState<ScanReport>();
   const [loading, setLoading] = useState(true);
   const [warning, setWarning] = useState('');
   const [selectedId, select] = useState('');
@@ -29,6 +30,7 @@ export default function ReportsPage() {
     try {
       const { reports, skipped } = loadReports();
       setHistory(reports);
+      setUnsaved(latest => pendingReport(reports, latest));
       setWarning(skipped ? `${skipped} unreadable records were left untouched and excluded from this view.` : '');
     } catch {
       setWarning('Saved history cannot be read. Check browser storage before scanning again.');
@@ -65,6 +67,8 @@ export default function ReportsPage() {
   const newScan = async () => {
     const result = await start();
     if (result) {
+      // Keep a copy across adapter disconnects until reload confirms the write.
+      setUnsaved(result);
       reload();
       clearFilters();
       setSelectedId(result.id);
@@ -73,7 +77,7 @@ export default function ReportsPage() {
 
   const exportHistory = () => {
     const data = {
-      reports: history,
+      reports: unsaved ? [unsaved, ...history] : history,
       exportDate: new Date().toISOString(), version: APP_VERSION,
     };
     downloadReport(JSON.stringify(data, null, 2), 'cardiag-reports-' + data.exportDate.slice(0, 10) + '.json', 'application/json');
@@ -107,7 +111,6 @@ export default function ReportsPage() {
   });
   const scores = matches.flatMap(r => r.healthScore == null ? [] : [r.healthScore]);
   const average = scores.length ? Math.round(scores.reduce((sum, score) => sum + score, 0) / scores.length) : '—';
-  const unsaved = report && !saved ? report : undefined;
   const selected = unsaved?.id === selectedId ? unsaved : matches.find(r => r.id === selectedId);
   const current = selected ?? matches[0];
 
@@ -123,7 +126,7 @@ export default function ReportsPage() {
             <Upload size={16} /> Import scans
             <input type="file" className="sr-only" accept=".json,application/json" onChange={e => void restore(e.currentTarget)} />
           </label>
-          <button title="All saved scans with VINs (JSON)" onClick={exportHistory} disabled={!history.length}
+          <button title="All scans including any unsaved scan, with VINs (JSON)" onClick={exportHistory} disabled={!history.length && !unsaved}
             className="btn-secondary flex items-center gap-2 px-3 disabled:opacity-50">
             <Download size={16} /> Export scans
           </button>
@@ -141,7 +144,10 @@ export default function ReportsPage() {
       </div>
 
       {(error || warning) && <p className="text-warning text-sm print:hidden" role="alert">{error || warning}</p>}
-      {unsaved && <button onClick={() => setSelectedId(unsaved.id)} className="text-warning text-sm underline print:hidden">Latest scan unsaved. Open and export before leaving.</button>}
+      {unsaved && <p role="alert" className="text-warning text-sm print:hidden">
+        Latest scan unsaved. Choose Export scans before leaving. Import the file after freeing space.{' '}
+        <button onClick={() => setSelectedId(unsaved.id)} className="underline">View scan</button>
+      </p>}
 
       {loading ? <p role="status" className="text-sm text-surface-400">Loading scans…</p> :
         !history.length && !unsaved ? (

@@ -186,6 +186,13 @@ export function loadReports(storage: ReportStorage = localStorage) {
   return { reports, skipped: data.length - reports.length };
 }
 
+// Keep a failed write available for export until the exact scan appears in storage.
+export function pendingReport(history: ScanReport[], latest?: ScanReport) {
+  if (!latest) return undefined;
+  const stored = history.find(r => r.id === latest.id);
+  return stored && JSON.stringify(stored) === JSON.stringify(latest) ? undefined : latest;
+}
+
 export function saveReport(report: ScanReport, storage: ReportStorage = localStorage) {
   // Re-read at save time so a stale page cannot replace newer entries. Preserve unrecognized data.
   const data = readHistory(storage);
