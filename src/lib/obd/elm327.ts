@@ -1,3 +1,4 @@
+import { readPayloads } from './response';
 import type { OBDProtocol, OBDCommand, AdapterCapabilities } from '@/types';
 
 // ─── ELM327 AT Command Set ──────────────────────────────────────────────────
@@ -105,7 +106,7 @@ export const PROTOCOL_VEHICLE_COMPAT: Record<OBDProtocol, string[]> = {
 
 export function parseELMResponse(raw: string): string {
   return raw
-    .replace(/\r/g, '')
+    .replace(/\r/g, '\n')
     .replace(/>/g, '')
     .replace(/\n+/g, '\n')
     .trim();
@@ -129,14 +130,33 @@ export function isELMError(response: string): boolean {
 }
 
 export function parseVIN(response: string): string | null {
-  const lines = response.split('\n').map(l => l.trim()).filter(l => l && !l.startsWith('0902'));
-  const hexString = lines.join('').replace(/[\s]/g, '');
-  const bytes = parseHexBytes(hexString);
-  if (bytes.length < 17) return null;
-  const vinChars = bytes.slice(0, 17).map(b => String.fromCharCode(b));
-  const vin = vinChars.join('');
-  if (/^[A-HJ-NPR-Z0-9]{17}$/.test(vin)) return vin;
-  return null;
+  try {
+    const vins = new Set<string>();
+    const fragments = new Map<string, string[]>();
+    for (const { address, data } of readPayloads(response, '0902')) {
+      if (!data.startsWith('4902')) return null;
+      const index = parseInt(data.slice(4, 6), 16);
+      const payload = data.slice(6);
+      if (index === 1 && payload.length === 34) {
+        vins.add(payload);
+      } else {
+        // Older protocols return five indexed blocks of four bytes each.
+        const blocks = fragments.get(address) ?? [];
+        if (index !== blocks.length + 1 || payload.length !== 8) return null;
+        blocks.push(payload);
+        fragments.set(address, blocks);
+      }
+    }
+    fragments.forEach(blocks => {
+      if (blocks.length !== 5 || !blocks[0].startsWith('000000')) throw new Error('Invalid VIN blocks');
+      vins.add(blocks.join('').slice(6));
+    });
+    if (vins.size !== 1) return null;
+    const vin = String.fromCharCode(...parseHexBytes(Array.from(vins)[0]));
+    return /^[A-HJ-NPR-Z0-9]{17}$/.test(vin) ? vin : null;
+  } catch {
+    return null;
+  }
 }
 
 export function parseVoltage(response: string): number | null {

@@ -1,6 +1,6 @@
 'use client';
 
-import { useState, useEffect, useCallback } from 'react';
+import { useEffect } from 'react';
 import {
   Activity,
   AlertTriangle,
@@ -26,107 +26,28 @@ import { cn } from '@/lib/utils';
 import { useOBD } from '@/lib/obd/OBDContext';
 import { PROTOCOL_NAMES } from '@/lib/obd/elm327';
 import { searchDTCByCode } from '@/lib/dtc-database';
-import { VehicleManager } from '@/lib/vehicle-manager';
+import { codesIn, codeGroups } from '@/lib/scan-reports';
+import { useScan } from '@/lib/use-scan';
 
 export default function DashboardPage() {
-  const {
-    connectionState,
-    readDTCs,
-    readPendingDTCs,
-    readIMReadiness,
-    readPIDValue,
-    getSupportedPIDs,
-  } = useOBD();
-
+  const { connectionState } = useOBD();
   const isConnected = connectionState.status === 'connected';
+  const { start, scanning, report, error } = useScan();
 
-  // Real ECU data states
-  const [activeDTCs, setActiveDTCs] = useState<string[]>([]);
-  const [pendingDTCs, setPendingDTCs] = useState<string[]>([]);
-  const [readiness, setReadiness] = useState<{ name: string; available: boolean; complete: boolean }[]>([]);
-  const [coolantTemp, setCoolantTemp] = useState<number | null>(null);
-  const [rpm, setRpm] = useState<number | null>(null);
-  const [milOn, setMilOn] = useState(false);
-  const [scanning, setScanning] = useState(false);
-  const [lastScanTime, setLastScanTime] = useState<number | null>(null);
-
-  // Compute health score from real data
-  const computeHealth = useCallback(() => {
-    if (!isConnected) return 0;
-    let score = 100;
-    score -= activeDTCs.length * 10;
-    score -= pendingDTCs.length * 3;
-    if (milOn) score -= 15;
-    const incompleteMonitors = readiness.filter(m => m.available && !m.complete).length;
-    score -= incompleteMonitors * 2;
-    if (coolantTemp !== null && (coolantTemp > 110 || coolantTemp < 60)) score -= 10;
-    return Math.max(0, Math.min(100, score));
-  }, [isConnected, activeDTCs, pendingDTCs, milOn, readiness, coolantTemp]);
-
-  const [healthScore, setHealthScore] = useState(0);
-  const targetHealth = computeHealth();
-
+  // Dashboard refreshes are transient. Only explicit scans create history.
   useEffect(() => {
-    const timer = setTimeout(() => {
-      if (healthScore < targetHealth) setHealthScore(prev => Math.min(prev + 2, targetHealth));
-      else if (healthScore > targetHealth) setHealthScore(prev => Math.max(prev - 2, targetHealth));
-    }, 20);
-    return () => clearTimeout(timer);
-  }, [healthScore, targetHealth]);
+    if (isConnected) void start(false);
+  }, [isConnected, start]);
 
-  // Fetch real data from ECU
-  const fetchECUData = useCallback(async () => {
-    if (!isConnected) return;
-    setScanning(true);
-    try {
-      // Read DTCs from ECU
-      const [stored, pending] = await Promise.all([readDTCs(), readPendingDTCs()]);
-      setActiveDTCs(stored);
-      setPendingDTCs(pending);
-
-      // Read I/M readiness
-      const im = await readIMReadiness();
-      setReadiness(im);
-
-      // Read MIL status (PID 01 01, byte 0 bit 7)
-      const supported = getSupportedPIDs();
-      const milPid = supported.find(p => p.pid === '01');
-      if (milPid) {
-        const r = await readPIDValue(milPid);
-        if (r && r.rawBytes.length > 0) setMilOn(!!(r.rawBytes[0] & 0x80));
-      }
-
-      // Read coolant temp
-      const coolPid = supported.find(p => p.pid === '05');
-      if (coolPid) {
-        const r = await readPIDValue(coolPid);
-        if (r) setCoolantTemp(r.value);
-      }
-
-      // Read RPM
-      const rpmPid = supported.find(p => p.pid === '0C');
-      if (rpmPid) {
-        const r = await readPIDValue(rpmPid);
-        if (r) setRpm(r.value);
-      }
-
-      setLastScanTime(Date.now());
-    } catch (err) {
-      console.error('[Dashboard] ECU read error:', err);
-    } finally {
-      setScanning(false);
-    }
-  }, [isConnected, readDTCs, readPendingDTCs, readIMReadiness, readPIDValue, getSupportedPIDs]);
-
-  // Auto-fetch on connect
-  useEffect(() => {
-    if (isConnected && !lastScanTime) {
-      fetchECUData();
-    }
-  }, [isConnected, lastScanTime, fetchECUData]);
-
-  const healthColor = healthScore >= 85 ? 'text-success' : healthScore >= 60 ? 'text-warning' : 'text-danger';
-  const healthGlow = healthScore >= 85 ? 'glow-success' : healthScore >= 60 ? 'glow-warning' : 'glow-danger';
+  const activeDTCs = report?.codesStored ?? [];
+  const pendingDTCs = report?.codesPending ?? [];
+  const readiness = report?.readinessMonitors ?? [];
+  const coolantTemp = report?.sensorData.coolantTemp ?? null;
+  const rpm = report?.sensorData.rpm ?? null;
+  const milOn = report?.milOn;
+  const healthScore = report?.healthScore ?? 0;
+  const healthColor = report?.healthScore == null ? 'text-surface-400' : healthScore >= 85 ? 'text-success' : healthScore >= 60 ? 'text-warning' : 'text-danger';
+  const healthGlow = report?.healthScore == null ? '' : healthScore >= 85 ? 'glow-success' : healthScore >= 60 ? 'glow-warning' : 'glow-danger';
   const healthStroke = healthScore >= 85 ? '#22c55e' : healthScore >= 60 ? '#f59e0b' : '#ef4444';
 
   const circumference = 2 * Math.PI * 88;
@@ -134,15 +55,10 @@ export default function DashboardPage() {
 
   const readyCount = readiness.filter(m => m.available && m.complete).length;
   const totalMonitors = readiness.filter(m => m.available).length;
-  const incompleteCount = readiness.filter(m => m.available && !m.complete).length;
-
-  // Look up DTC descriptions from the reference database
-  const vehicleMake = VehicleManager.getActiveVehicleMake();
-
-  const dtcDetails = activeDTCs.map(code => {
-    const lookup = searchDTCByCode(code, vehicleMake);
-    return { code, desc: lookup?.description || 'Unknown DTC', severity: lookup?.severity || 'warning' };
-  });
+  const dtcDetails = report ? Array.from(codesIn(report), ([code, labels]) => {
+    const lookup = searchDTCByCode(code, report.make);
+    return { code, labels, desc: lookup?.description || 'Unknown DTC', severity: lookup?.severity || 'warning' };
+  }) : [];
 
   return (
     <div className="space-y-6 animate-fade-in">
@@ -200,7 +116,7 @@ export default function DashboardPage() {
             </div>
           )}
           {isConnected ? (
-            <button onClick={fetchECUData} disabled={scanning} className="btn-primary flex items-center gap-2 text-xs sm:text-sm py-2 px-3 sm:px-5 disabled:opacity-50">
+            <button onClick={() => void start(false)} disabled={scanning} className="btn-primary flex items-center gap-2 text-xs sm:text-sm py-2 px-3 sm:px-5 disabled:opacity-50">
               {scanning ? <Loader2 className="w-4 h-4 animate-spin" /> : <Activity className="w-4 h-4" />}
               {scanning ? 'Reading...' : 'Refresh'}
             </button>
@@ -226,13 +142,23 @@ export default function DashboardPage() {
         </div>
       )}
 
-      {isConnected && (
+      {isConnected && !report && (
+        <p role="status" className="glass-card p-5 text-sm text-surface-300">
+          {error || 'Reading vehicle data…'}
+        </p>
+      )}
+      {isConnected && report && (
         <>
+          {!!report.unavailable?.length && (
+            <p className="glass-card p-4 text-warning text-sm" role="status">
+              Partial scan. Unavailable lists · {report.unavailable.map(key => codeGroups[key]).join(', ')}
+            </p>
+          )}
           {/* Top Row: Health + Quick Stats */}
           <div className="grid grid-cols-1 lg:grid-cols-12 gap-4 sm:gap-6">
             {/* Health Score */}
             <div className={cn('lg:col-span-4 glass-card p-4 sm:p-6 flex flex-col items-center justify-center', healthGlow)}>
-              <p className="text-xs sm:text-sm text-surface-400 mb-4 font-medium uppercase tracking-wider">Health Score</p>
+              <p className="text-xs sm:text-sm text-surface-400 mb-4 font-medium uppercase tracking-wider">Estimated scan score</p>
               <div className="relative w-40 h-40 sm:w-52 sm:h-52">
                 <svg className="w-full h-full -rotate-90" viewBox="0 0 200 200">
                   <circle cx="100" cy="100" r="88" stroke="#1e293b" strokeWidth="10" fill="none" />
@@ -248,8 +174,8 @@ export default function DashboardPage() {
                   />
                 </svg>
                 <div className="absolute inset-0 flex flex-col items-center justify-center">
-                  <span className={cn('text-4xl sm:text-5xl font-bold', healthColor)}>{healthScore}</span>
-                  <span className="text-surface-400 text-[10px] sm:text-sm mt-1">out of 100</span>
+                  <span className={cn('text-4xl sm:text-5xl font-bold', healthColor)}>{report.healthScore ?? '—'}</span>
+                  <span className="text-surface-400 text-[10px] sm:text-sm mt-1">{report.healthScore === null ? 'Insufficient data' : 'out of 100'}</span>
                 </div>
               </div>
               {connectionState.protocol && (
@@ -262,13 +188,15 @@ export default function DashboardPage() {
               {/* Active Codes */}
               <div className="stat-card p-3 sm:p-5">
                 <div className="flex items-center justify-between">
-                  <span className="text-surface-400 text-xs sm:text-sm">Active DTCs</span>
-                  <div className={cn('w-7 h-7 sm:w-8 sm:h-8 rounded-lg flex items-center justify-center', activeDTCs.length > 0 ? 'bg-warning/10' : 'bg-success/10')}>
-                    {activeDTCs.length > 0 ? <AlertTriangle className="w-4 h-4 text-warning" /> : <CheckCircle2 className="w-4 h-4 text-success" />}
-                  </div>
+                  <span className="text-surface-400 text-xs sm:text-sm">Stored DTCs</span>
+                  {!report.unavailable?.includes('codesStored') && (
+                    <div className={cn('w-7 h-7 sm:w-8 sm:h-8 rounded-lg flex items-center justify-center', activeDTCs.length > 0 ? 'bg-warning/10' : 'bg-success/10')}>
+                      {activeDTCs.length > 0 ? <AlertTriangle className="w-4 h-4 text-warning" /> : <CheckCircle2 className="w-4 h-4 text-success" />}
+                    </div>
+                  )}
                 </div>
-                <span className="text-2xl sm:text-3xl font-bold text-white">{activeDTCs.length}</span>
-                <span className="text-[10px] sm:text-xs text-surface-400">{activeDTCs.length === 0 ? 'Clear' : 'Read from ECU'}</span>
+                <span className="text-2xl sm:text-3xl font-bold text-white">{report.unavailable?.includes('codesStored') ? '—' : activeDTCs.length}</span>
+                <span className="text-[10px] sm:text-xs text-surface-400">{report.unavailable?.includes('codesStored') ? 'Unavailable' : 'Read from ECU'}</span>
               </div>
 
               {/* Pending Codes */}
@@ -279,7 +207,7 @@ export default function DashboardPage() {
                     <Clock className="w-4 h-4 text-info" />
                   </div>
                 </div>
-                <span className="text-2xl sm:text-3xl font-bold text-white">{pendingDTCs.length}</span>
+                <span className="text-2xl sm:text-3xl font-bold text-white">{report.unavailable?.includes('codesPending') ? '—' : pendingDTCs.length}</span>
                 <span className="text-[10px] sm:text-xs text-surface-400">Drive cycle</span>
               </div>
 
@@ -287,11 +215,13 @@ export default function DashboardPage() {
               <div className="stat-card p-3 sm:p-5">
                 <div className="flex items-center justify-between">
                   <span className="text-surface-400 text-xs sm:text-sm">MIL Status</span>
-                  <div className={cn('w-7 h-7 sm:w-8 sm:h-8 rounded-lg flex items-center justify-center', milOn ? 'bg-warning/10' : 'bg-success/10')}>
-                    {milOn ? <AlertTriangle className="w-4 h-4 text-warning" /> : <CheckCircle2 className="w-4 h-4 text-success" />}
-                  </div>
+                  {milOn != null && (
+                    <div className={cn('w-7 h-7 sm:w-8 sm:h-8 rounded-lg flex items-center justify-center', milOn ? 'bg-warning/10' : 'bg-success/10')}>
+                      {milOn ? <AlertTriangle className="w-4 h-4 text-warning" /> : <CheckCircle2 className="w-4 h-4 text-success" />}
+                    </div>
+                  )}
                 </div>
-                <span className={cn('text-lg sm:text-xl font-bold', milOn ? 'text-warning' : 'text-success')}>{milOn ? 'ON' : 'OFF'}</span>
+                <span className={cn('text-lg sm:text-xl font-bold', milOn == null ? 'text-surface-400' : milOn ? 'text-warning' : 'text-success')}>{milOn == null ? '—' : milOn ? 'ON' : 'OFF'}</span>
                 <span className="text-[10px] sm:text-xs text-surface-400">Check Engine</span>
               </div>
 
@@ -299,12 +229,14 @@ export default function DashboardPage() {
               <div className="stat-card p-3 sm:p-5">
                 <div className="flex items-center justify-between">
                   <span className="text-surface-400 text-xs sm:text-sm">Readiness</span>
-                  <div className="w-7 h-7 sm:w-8 sm:h-8 rounded-lg bg-success/10 flex items-center justify-center">
-                    <CheckCircle2 className="w-4 h-4 text-success" />
-                  </div>
+                  {totalMonitors > 0 && (
+                    <div className="w-7 h-7 sm:w-8 sm:h-8 rounded-lg bg-success/10 flex items-center justify-center">
+                      <CheckCircle2 className="w-4 h-4 text-success" />
+                    </div>
+                  )}
                 </div>
-                <span className="text-2xl sm:text-3xl font-bold text-white">{readyCount}/{totalMonitors}</span>
-                <span className="text-[10px] sm:text-xs text-surface-400">Complete</span>
+                <span className="text-2xl sm:text-3xl font-bold text-white">{totalMonitors ? `${readyCount}/${totalMonitors}` : '—'}</span>
+                <span className="text-[10px] sm:text-xs text-surface-400">{totalMonitors ? 'Complete' : 'Unavailable'}</span>
               </div>
 
               {/* Coolant Temp */}
@@ -317,7 +249,7 @@ export default function DashboardPage() {
                 </div>
                 <span className="text-2xl sm:text-3xl font-bold text-white">{coolantTemp !== null ? `${Math.round(coolantTemp)}°C` : '--'}</span>
                 <span className={cn('text-[10px] sm:text-xs', coolantTemp !== null && coolantTemp >= 80 && coolantTemp <= 105 ? 'text-success' : 'text-surface-400')}>
-                  {coolantTemp !== null ? (coolantTemp >= 80 && coolantTemp <= 105 ? 'Normal' : 'High') : 'No data'}
+                  {coolantTemp !== null ? (coolantTemp < 80 ? 'Below 80°C' : coolantTemp <= 105 ? '80–105°C' : 'Above 105°C') : 'No data'}
                 </span>
               </div>
 
@@ -347,7 +279,9 @@ export default function DashboardPage() {
                   Details <ArrowUpRight className="w-3 h-3" />
                 </Link>
               </div>
-              {dtcDetails.length === 0 && pendingDTCs.length === 0 ? (
+              {dtcDetails.length === 0 && report.unavailable?.length ? (
+                <p className="text-sm text-warning">No codes in the lists read. Scan incomplete.</p>
+              ) : dtcDetails.length === 0 ? (
                 <div className="text-center py-6 sm:py-8">
                   <CheckCircle2 className="w-8 h-8 sm:w-10 sm:h-10 text-success mx-auto mb-2" />
                   <p className="text-sm text-surface-300">No trouble codes found</p>
@@ -358,6 +292,7 @@ export default function DashboardPage() {
                     <div key={dtc.code} className="p-3 rounded-xl bg-surface-800/50 border border-surface-700/30">
                       <div className="flex items-center gap-2 mb-1">
                         <span className={cn('badge', dtc.severity === 'critical' ? 'badge-critical' : 'badge-warning')}>{dtc.code}</span>
+                        <span className="text-xs text-surface-400">{dtc.labels.join(', ')}</span>
                       </div>
                       <p className="text-xs sm:text-sm text-surface-300 line-clamp-2">{dtc.desc}</p>
                     </div>

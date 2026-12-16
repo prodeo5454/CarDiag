@@ -1,4 +1,4 @@
-# CarDiag Pro v2.0.0
+# CarDiag Pro
 
 A comprehensive automotive diagnostic application with Progressive Web App (PWA) capabilities, built for professional vehicle diagnostics, maintenance tracking, and fleet management.
 
@@ -101,6 +101,17 @@ See [ANDROID.md](ANDROID.md) for Play Store signing and [CHANGELOG.md](CHANGELOG
 2. **Add Vehicle**: Create a vehicle profile or let the app auto-detect from ECU
 3. **Start Diagnostics**: Begin scanning for trouble codes and live data
 
+### Save and compare diagnostic scans
+
+1. Select the correct vehicle in **Vehicles** and connect the adapter. The VIN returned by the ECU takes priority over the active profile. If the ECU cannot provide a VIN, check the profile before scanning.
+2. Choose **Scan** in **Diagnostics** or **New scan** in **Reports**. Both save a local snapshot with the available code lists, monitor status and sensor readings. Dashboard refreshes do not create reports.
+3. Open **Reports** to search by VIN, vehicle or code. Select a scan and choose a previous scan in **Compare scans**. Only lists read successfully in both scans are compared. A code that disappears is not evidence of a successful repair on its own.
+4. Use **Text** or the browser’s **Print / PDF** dialog for a single report. **Export scans** saves the entire scan history as JSON, including VINs. **Import scans** restores report records, skips identical entries and rejects malformed files or conflicting IDs. Maintenance backups remain separate in **Settings**.
+
+**Partial scans** show unavailable lists explicitly. The estimated score is withheld when a list or readiness data is missing. A scan score is a heuristic and cannot certify roadworthiness. Historical reports from older decoders remain marked as legacy and are excluded from comparisons. Rescan before relying on an old code.
+
+**Clearing** requires a saved scan, a stored or pending code and confirmation. A positive response acknowledges the request. Scan again to see what remains. The distance displayed in Maintenance is the distance since codes were cleared. It does not change the odometer. If an earlier release added this reading to mileage, check the profile against the vehicle.
+
 ### Key Features
 
 #### Dashboard
@@ -186,9 +197,9 @@ CarDiag Pro requires modern browsers with support for:
 - **User preferences**: Settings and configurations
 
 ### Privacy & Security
-- No data is sent to external servers
-- All processing happens locally
-- User maintains full control of their data
+- Diagnostic history is stored in the current browser or app. Export it before clearing site data or switching devices.
+- The on-device analysis engine works without a cloud provider. Enabling optional cloud analysis sends vehicle specifications, mileage, code coverage, trouble codes and an expert summary to the configured endpoint. The VIN field is omitted. The browser stores the configured API key locally.
+- Exported scans contain vehicle identifiers. Keep backups private. The app can also make network requests for assets and database updates.
 
 ## Contributing
 

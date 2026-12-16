@@ -82,7 +82,8 @@ self.addEventListener('fetch', (event) => {
     }
   }
   // Handle POST requests (API calls)
-  else if (request.method === 'POST') {
+  // Never queue requests containing credentials or calls to third-party services.
+  else if (request.method === 'POST' && url.origin === self.location.origin && !request.headers.has('Authorization')) {
     event.respondWith(handlePostRequest(request));
   }
 });

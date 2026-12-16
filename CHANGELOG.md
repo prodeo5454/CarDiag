@@ -1,5 +1,13 @@
 # Changelog
 
+## Unreleased
+
+- Fix OBD code and PID decoding, carriage-return boundaries, VIN assembly and monitor status. Handle incomplete replies explicitly.
+- Save scans from Diagnostics and Reports. Search local history, compare an earlier scan of the same vehicle, print a report and restore scan JSON backups.
+- Preserve legacy data and flag unverified reports. Use the responding VIN for vehicle lookup and count each code once per scan in Analytics.
+- Require confirmation and a saved report before clearing codes. Stop adding distance since clear to vehicle mileage.
+- Exclude VINs from optional cloud analysis and bypass background queuing for authenticated and third-party requests.
+
 ## [2.0.3] — 2026-05-20
 
 ### Added

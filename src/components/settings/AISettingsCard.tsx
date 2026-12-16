@@ -21,7 +21,7 @@ export default function AISettingsCard({ onChange }: { onChange?: () => void }) 
         <h2 className="section-title">AI Diagnostics</h2>
       </div>
       <p className="text-xs text-surface-500 mb-4">
-        Expert AI runs on-device. Add an OpenAI-compatible API key for cloud-enhanced analysis (optional).
+        Analysis runs on this device by default. Cloud AI shares vehicle specifications, mileage, codes and the analysis summary with your chosen provider. The VIN is excluded. This browser stores the API key.
       </p>
       <div className="grid grid-cols-1 md:grid-cols-2 gap-4">
         <label className="flex items-center gap-3 cursor-pointer">

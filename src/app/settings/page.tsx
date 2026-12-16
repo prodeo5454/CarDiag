@@ -131,7 +131,11 @@ export default function SettingsPage() {
       reader.onload = (e) => {
         try {
           const data = JSON.parse(e.target?.result as string);
-          MaintenanceTracker.importMaintenanceData(data);
+          if (!Array.isArray(data?.history) || !Array.isArray(data?.schedules)) {
+            alert('Choose a maintenance backup. Use Reports to import scans.');
+            return;
+          }
+          if (!MaintenanceTracker.importMaintenanceData(data)) throw new Error('Import failed');
           alert('Data imported successfully!');
         } catch (error) {
           alert('Failed to import data. Please check the file format.');
@@ -359,12 +363,12 @@ export default function SettingsPage() {
                 className="w-full flex items-center justify-center gap-2 px-4 py-2 bg-surface-800/50 border border-surface-700/30 rounded-lg text-white hover:bg-surface-800 transition-all"
               >
                 <Download className="w-4 h-4" />
-                <span className="text-sm">Export Data</span>
+                <span className="text-sm">Export maintenance</span>
               </button>
               
               <label className="w-full flex items-center justify-center gap-2 px-4 py-2 bg-surface-800/50 border border-surface-700/30 rounded-lg text-white hover:bg-surface-800 transition-all cursor-pointer">
                 <Upload className="w-4 h-4" />
-                <span className="text-sm">Import Data</span>
+                <span className="text-sm">Import maintenance</span>
                 <input type="file" accept=".json" onChange={importData} className="hidden" />
               </label>
               

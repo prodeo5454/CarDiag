@@ -1,3 +1,4 @@
+import { codesIn, loadReports, sameVehicle } from './scan-reports';
 import { MaintenanceTracker } from './obd/maintenance-tracker';
 import { VehicleManager } from './vehicle-manager';
 import { getConnectionTrends } from './connection-events';
@@ -146,7 +147,7 @@ export class Analytics {
     );
 
     // Health scores over time
-    const scores = filteredReports.map(report => ({
+    const scores = filteredReports.filter(report => Number.isFinite(report.healthScore)).map(report => ({
       period: new Date(report.timestamp).toISOString().substring(0, 7),
       value: report.healthScore,
       metadata: { timestamp: report.timestamp }
@@ -155,7 +156,7 @@ export class Analytics {
     // Issues frequency
     const issueCounts: Record<string, number> = {};
     filteredReports.forEach(report => {
-      const totalCodes = report.codesStored.length + report.codesPending.length + report.codesPermanent.length;
+      const totalCodes = codesIn(report).size;
       if (totalCodes > 0) {
         const month = new Date(report.timestamp).toISOString().substring(0, 7);
         issueCounts[month] = (issueCounts[month] || 0) + totalCodes;
@@ -171,7 +172,7 @@ export class Analytics {
     // DTC frequency analysis
     const dtcCounts: Record<string, number> = {};
     filteredReports.forEach(report => {
-      [...report.codesStored, ...report.codesPending, ...report.codesPermanent].forEach((code: string) => {
+      codesIn(report).forEach((_, code) => {
         dtcCounts[code] = (dtcCounts[code] || 0) + 1;
       });
     });
@@ -419,7 +420,7 @@ export class Analytics {
     );
 
     const recentIssues = recentReports.reduce((sum, report) => 
-      sum + report.codesStored.length + report.codesPending.length + report.codesPermanent.length, 0
+      sum + codesIn(report).size, 0
     );
 
     if (recentIssues > 5) {
@@ -468,13 +469,10 @@ export class Analytics {
   // Helper methods
   private static getDiagnosticReports(vehicleId?: string): any[] {
     try {
-      const reportsData = localStorage.getItem('cardiag-scan-reports');
-      if (!reportsData) return [];
-
-      const reports = JSON.parse(reportsData);
-      return vehicleId 
-        ? reports.filter((report: any) => report.vin === vehicleId)
-        : reports;
+      const { reports } = loadReports();
+      if (!vehicleId) return reports;
+      const vin = VehicleManager.getVehicle(vehicleId)?.vin ?? '';
+      return reports.filter(report => sameVehicle(report, { vehicleId, vin }));
     } catch (error) {
       console.error('Error loading diagnostic reports:', error);
       return [];
@@ -532,7 +530,7 @@ export class Analytics {
 
     // Vehicle downtime
     const issuesPerVehicle = reports.reduce((sum, report) => 
-      sum + report.codesStored.length + report.codesPending.length + report.codesPermanent.length, 0
+      sum + codesIn(report).size, 0
     ) / vehicles.length;
 
     if (issuesPerVehicle > 2) {

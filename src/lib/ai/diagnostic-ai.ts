@@ -24,6 +24,7 @@ export interface AIAnalysisRequest {
     vin?: string;
   };
   healthScore?: number;
+  unavailableLists?: string[];
   protocol?: string;
   voltage?: string;
 }
@@ -101,11 +102,11 @@ export class DiagnosticAI {
       request.vehicle?.make
     );
     const coverage = getVehicleCoverage(powertrain);
-    const allCodes = [
+    const allCodes = Array.from(new Set([
       ...request.storedDtcs,
       ...request.pendingDtcs,
       ...request.permanentDtcs,
-    ];
+    ]));
 
     const rootCauses = this.inferRootCauses(allCodes, request, powertrain);
     const severity = this.computeSeverity(request, rootCauses);
@@ -460,8 +461,17 @@ export class DiagnosticAI {
     expert: AIAnalysisResult
   ): Promise<AIAnalysisResult> {
     const config = getAIConfig();
-    const prompt = `You are an master automotive diagnostic AI (exceeding pro scan tools). Analyze this OBD data and respond ONLY with valid JSON matching: { "summary": string, "severity": "low"|"medium"|"high"|"critical", "rootCauses": [{"cause":string,"likelihood":number,"evidence":string[],"systems":string[]}], "repairPlan": [{"step":number,"action":string,"difficulty":string,"estimatedMinutes":number}], "warnings": string[] }
-Vehicle: ${JSON.stringify(request.vehicle)}
+    // Only share fields useful to the analysis. Keep identifiers such as the VIN on device.
+    const vehicle = request.vehicle && {
+      make: request.vehicle.make,
+      model: request.vehicle.model,
+      year: request.vehicle.year,
+      fuelType: request.vehicle.fuelType,
+      mileage: request.vehicle.mileage,
+    };
+    const prompt = `Analyze this OBD data and respond ONLY with valid JSON matching: { "summary": string, "severity": "low"|"medium"|"high"|"critical", "rootCauses": [{"cause":string,"likelihood":number,"evidence":string[],"systems":string[]}], "repairPlan": [{"step":number,"action":string,"difficulty":string,"estimatedMinutes":number}], "warnings": string[] }
+Vehicle: ${JSON.stringify(vehicle)}
+Unavailable code lists (do not infer absence of faults): ${request.unavailableLists?.join(', ') || 'None'}
 DTCs stored: ${request.storedDtcs.join(', ')}
 pending: ${request.pendingDtcs.join(', ')}
 permanent: ${request.permanentDtcs.join(', ')}

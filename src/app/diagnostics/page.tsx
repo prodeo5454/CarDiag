@@ -1,13 +1,12 @@
 'use client';
 
-import { useState, useMemo, useCallback, useEffect } from 'react';
+import { useState, useCallback, useEffect } from 'react';
 import { toast } from 'sonner';
 import {
   Search,
   Scan,
   Trash2,
   Download,
-  Filter,
   ChevronDown,
   ChevronUp,
   AlertTriangle,
@@ -23,153 +22,102 @@ import {
 } from 'lucide-react';
 import Link from 'next/link';
 import { cn } from '@/lib/utils';
-import { searchDTCByCode, searchDTCByKeyword, getAllDTCs, interpretDTCCode, getAllSystems } from '@/lib/dtc-database';
-import { getOEMDatabaseStats, isOEMDatabaseLoaded } from '@/lib/oem-database';
+import { searchDTCByCode, searchDTCByKeyword, interpretDTCCode } from '@/lib/dtc-database';
+import { getOEMDatabaseStats, loadOEMDatabase } from '@/lib/oem-database';
 import { useOBD } from '@/lib/obd/OBDContext';
 import { VehicleManager } from '@/lib/vehicle-manager';
+import { downloadReport } from '@/lib/scan-export';
+import { useScan } from '@/lib/use-scan';
+import { codeGroups, groups, scanIdentity } from '@/lib/scan-reports';
 import type { DTCCode, DTCCategory, DTCSeverity } from '@/types';
 
 export default function DiagnosticsPage() {
-  const {
-    connectionState,
-    readDTCs,
-    readPendingDTCs,
-    readPermanentDTCs,
-    clearDTCs,
-  } = useOBD();
-
+  const { connectionState, clearDTCs, manager } = useOBD();
+  const { start, scanning, report, error, saved, reset } = useScan();
   const isConnected = connectionState.status === 'connected';
-  const activeVehicle = VehicleManager.getActiveVehicle();
-  const vehicleMake = activeVehicle?.make;
+  const identity = report ?? scanIdentity(connectionState.vin, VehicleManager.getVehicles(), VehicleManager.getActiveVehicle());
+  const vehicleMake = identity.make;
+  const scanComplete = !!report;
 
   const [searchQuery, setSearchQuery] = useState('');
   const [selectedCategory, setSelectedCategory] = useState<DTCCategory | 'all'>('all');
   const [selectedSeverity, setSelectedSeverity] = useState<DTCSeverity | 'all'>('all');
   const [expandedCode, setExpandedCode] = useState<string | null>(null);
-  const [scanning, setScanning] = useState(false);
-  const [scanComplete, setScanComplete] = useState(false);
   const [clearing, setClearing] = useState(false);
-
-  // Real DTCs read from ECU
-  const [storedRaw, setStoredRaw] = useState<string[]>([]);
-  const [pendingRaw, setPendingRaw] = useState<string[]>([]);
-  const [permanentRaw, setPermanentRaw] = useState<string[]>([]);
   const [oemCodes, setOemCodes] = useState<number | null>(null);
 
   useEffect(() => {
-    const id = window.setInterval(() => {
-      if (isOEMDatabaseLoaded()) {
-        setOemCodes(getOEMDatabaseStats()?.uniqueCodes ?? null);
-        window.clearInterval(id);
-      }
-    }, 400);
-    return () => window.clearInterval(id);
+    void loadOEMDatabase().then(() => setOemCodes(getOEMDatabaseStats()?.uniqueCodes ?? null));
   }, []);
 
   // Resolve raw DTC codes against the reference database
-  const resolveCode = useCallback(
-    (code: string, tag: 'stored' | 'pending' | 'permanent'): DTCCode & { tag: string } => {
-      const lookup = searchDTCByCode(code, vehicleMake);
-      if (lookup) return { ...lookup, tag };
-      return {
-        code,
-        description: `Unknown DTC — ${code}`,
-        category: (code.startsWith('P')
-          ? 'powertrain'
-          : code.startsWith('C')
-            ? 'chassis'
-            : code.startsWith('B')
-              ? 'body'
-              : 'network') as DTCCategory,
-        severity: tag === 'permanent' ? 'critical' : tag === 'stored' ? 'warning' : 'pending',
-        system: 'Unknown',
-        possibleCauses: ['Refer to vehicle service manual'],
-        symptoms: ['Check engine light may be on'],
-        solutions: ['Diagnose with full service manual procedure'],
-        tag,
-      };
-    },
-    [vehicleMake]
+  const resolveCode = (code: string, tag: 'stored' | 'pending' | 'permanent'): DTCCode & { tag: string } => {
+    const lookup = searchDTCByCode(code, vehicleMake);
+    if (lookup) return { ...lookup, tag };
+    return {
+      code,
+      description: `Unknown DTC — ${code}`,
+      category: (code.startsWith('P')
+        ? 'powertrain'
+        : code.startsWith('C')
+          ? 'chassis'
+          : code.startsWith('B')
+            ? 'body'
+            : 'network') as DTCCategory,
+      severity: tag === 'permanent' ? 'critical' : tag === 'stored' ? 'warning' : 'pending',
+      system: 'Unknown',
+      possibleCauses: ['Refer to vehicle service manual'],
+      symptoms: ['Check engine light may be on'],
+      solutions: ['Diagnose with full service manual procedure'],
+      tag,
+    };
+  };
+
+  const activeCodes = report ? [
+    ...report.codesStored.map(c => resolveCode(c, 'stored')),
+    ...report.codesPending.map(c => resolveCode(c, 'pending')),
+    ...report.codesPermanent.map(c => resolveCode(c, 'permanent')),
+  ] : [];
+
+  const matches: (DTCCode & { tag?: string })[] = searchQuery.trim()
+    ? searchDTCByKeyword(searchQuery, vehicleMake)
+    : activeCodes;
+  const filteredCodes = matches.filter(c =>
+    (selectedCategory === 'all' || c.category === selectedCategory) &&
+    (selectedSeverity === 'all' || c.severity === selectedSeverity)
   );
 
-  const activeCodes = useMemo(() => {
-    const stored = storedRaw.map((c) => resolveCode(c, 'stored'));
-    const pending = pendingRaw.map((c) => resolveCode(c, 'pending'));
-    const permanent = permanentRaw.map((c) => resolveCode(c, 'permanent'));
-    return [...stored, ...pending, ...permanent];
-  }, [storedRaw, pendingRaw, permanentRaw, resolveCode]);
-
-  const filteredCodes = useMemo(() => {
-    let codes: (DTCCode & { tag?: string })[] = searchQuery.trim()
-      ? searchDTCByKeyword(searchQuery, vehicleMake)
-      : scanComplete ? activeCodes : [];
-
-    if (selectedCategory !== 'all') {
-      codes = codes.filter(c => c.category === selectedCategory);
-    }
-    if (selectedSeverity !== 'all') {
-      codes = codes.filter(c => c.severity === selectedSeverity);
-    }
-    return codes;
-  }, [searchQuery, selectedCategory, selectedSeverity, activeCodes, scanComplete]);
-
-  // Real ECU scan
-  const startScan = useCallback(async () => {
-    if (!isConnected) return;
-    setScanning(true);
-    setScanComplete(false);
-    try {
-      const [stored, pending, permanent] = await Promise.all([
-        readDTCs(),
-        readPendingDTCs(),
-        readPermanentDTCs(),
-      ]);
-      setStoredRaw(stored);
-      setPendingRaw(pending);
-      setPermanentRaw(permanent);
-      setScanComplete(true);
-      const total = stored.length + pending.length + permanent.length;
-      toast.success(total > 0 ? `Found ${total} code(s)` : 'Scan complete — no codes');
-    } catch (err) {
-      console.error('[Diagnostics] Scan error:', err);
-      toast.error(err instanceof Error ? err.message : 'Failed to read DTCs from ECU');
-    } finally {
-      setScanning(false);
-    }
-  }, [isConnected, readDTCs, readPendingDTCs, readPermanentDTCs]);
+  const startScan = () => {
+    setSearchQuery('');
+    setSelectedCategory('all');
+    setSelectedSeverity('all');
+    setExpandedCode(null);
+    void start();
+  };
 
   const exportScan = useCallback(() => {
+    if (!report) return;
     const data = {
-      timestamp: new Date().toISOString(),
-      vin: connectionState.vin,
-      stored: storedRaw,
-      pending: pendingRaw,
-      permanent: permanentRaw,
+      ...report,
+      timestamp: new Date(report.timestamp).toISOString(),
+      stored: report.codesStored,
+      pending: report.codesPending,
+      permanent: report.codesPermanent,
     };
-    const blob = new Blob([JSON.stringify(data, null, 2)], { type: 'application/json' });
-    const url = URL.createObjectURL(blob);
-    const a = document.createElement('a');
-    a.href = url;
-    a.download = `dtc-scan-${new Date().toISOString().split('T')[0]}.json`;
-    document.body.appendChild(a);
-    a.click();
-    document.body.removeChild(a);
-    URL.revokeObjectURL(url);
-  }, [connectionState.vin, storedRaw, pendingRaw, permanentRaw]);
+    downloadReport(JSON.stringify(data, null, 2), `dtc-scan-${report.timestamp}.json`, 'application/json');
+  }, [report]);
 
   const handleClear = useCallback(async () => {
-    if (!isConnected) return;
+    if (!report || !saved || !manager.isConnected() || scanning || clearing) return;
+    if (!window.confirm(`Clear codes for ${report.vehicle} (${report.vin})? This can reset readiness monitors and erase freeze-frame data. The saved report will remain. Permanent codes may still be present.`)) return;
     setClearing(true);
     try {
       const ok = await clearDTCs();
       if (ok) {
-        setStoredRaw([]);
-        setPendingRaw([]);
-        setPermanentRaw([]);
-        setScanComplete(false);
-        toast.success('DTCs cleared');
+        reset();
+        toast.success('ECU acknowledged the request. Scan again to check remaining codes.');
       } else {
-        toast.error('ECU did not confirm clear — try key on, engine off');
+        toast.error('Clear unconfirmed. Scan again to check the current codes.');
       }
     } catch (err) {
       console.error('[Diagnostics] Clear error:', err);
@@ -177,7 +125,7 @@ export default function DiagnosticsPage() {
     } finally {
       setClearing(false);
     }
-  }, [isConnected, clearDTCs]);
+  }, [manager, report, saved, scanning, clearing, clearDTCs, reset]);
 
   const severityIcon = (severity: DTCSeverity) => {
     switch (severity) {
@@ -222,7 +170,7 @@ export default function DiagnosticsPage() {
         <div className="flex flex-wrap items-center gap-2 sm:gap-3">
           <button
             onClick={handleClear}
-            disabled={!isConnected || clearing || activeCodes.length === 0}
+            disabled={!isConnected || !saved || scanning || clearing || !report || !(report.codesStored.length || report.codesPending.length)}
             className="btn-danger flex items-center gap-2 text-xs sm:text-sm py-2 px-3 sm:px-5 disabled:opacity-50"
           >
             {clearing ? <Loader2 className="w-4 h-4 animate-spin" /> : <Trash2 className="w-4 h-4" />}
@@ -238,7 +186,7 @@ export default function DiagnosticsPage() {
           {isConnected ? (
             <button
               onClick={startScan}
-              disabled={scanning}
+              disabled={scanning || clearing}
               className="btn-primary flex items-center gap-2 text-xs sm:text-sm py-2 px-3 sm:px-5 disabled:opacity-50"
             >
               <Scan className={cn('w-4 h-4', scanning && 'animate-spin')} />
@@ -266,18 +214,25 @@ export default function DiagnosticsPage() {
         </div>
       )}
 
-      {/* Scan Info */}
-      {isConnected && scanComplete && (
-        <div className="glass-card p-3 sm:p-4">
-          <div className="flex items-center justify-between">
-            <span className="text-xs sm:text-sm text-surface-300">Last scan completed</span>
-            <span className="text-[10px] sm:text-xs text-surface-500">{new Date().toLocaleTimeString()}</span>
+      {error && <p role="alert" className="glass-card p-4 text-danger text-sm">{error}</p>}
+      {report && (
+        <div className="glass-card p-4 space-y-3 text-sm" aria-live="polite">
+          <div className="flex flex-wrap items-center justify-between gap-2">
+            <div>
+              <h2 className="font-semibold text-white">{report.vehicle} · {new Date(report.timestamp).toLocaleTimeString()}</h2>
+              <p className="text-xs text-surface-400">{report.vin}{report.source === 'profile' && ' · Active profile only, VIN unverified'}</p>
+            </div>
+            {saved ? (
+              <Link href={`/reports#scan=${encodeURIComponent(report.id)}`} className="text-brand-400 hover:underline">Saved in Reports →</Link>
+            ) : <span className="text-warning">Unsaved. Export now. Clearing disabled.</span>}
           </div>
-          <div className="mt-2 flex gap-4 sm:gap-6 text-[10px] sm:text-xs text-surface-500">
-            <span>Stored: {storedRaw.length}</span>
-            <span>Pending: {pendingRaw.length}</span>
-            <span>Permanent: {permanentRaw.length}</span>
+          <div className="flex flex-wrap gap-4">
+            {groups.map(key => (
+              <span className="text-surface-300" key={key}>{codeGroups[key]} · {report.unavailable?.includes(key)
+                ? <span className="text-warning">Unavailable</span> : report[key].length}</span>
+            ))}
           </div>
+          {!!report.unavailable?.length && <p className="text-warning">Partial scan. Unavailable lists could contain additional codes.</p>}
         </div>
       )}
 
@@ -325,7 +280,7 @@ export default function DiagnosticsPage() {
       {(searchQuery || scanComplete) && (
         <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-2">
           <p className="text-xs sm:text-sm text-surface-400">
-            Found <span className="text-white font-medium">{filteredCodes.length}</span> trouble code{filteredCodes.length !== 1 ? 's' : ''}
+            {searchQuery.trim() ? 'Reference matches · ' : 'Scan matches · '}<span className="text-white font-medium">{filteredCodes.length}</span> trouble code{filteredCodes.length !== 1 ? 's' : ''}
           </p>
           <div className="flex items-center gap-3 text-[10px] sm:text-xs">
             <span className="flex items-center gap-1"><span className="w-2 h-2 rounded-full bg-danger" /> Critical: {filteredCodes.filter(c => c.severity === 'critical').length}</span>
@@ -338,14 +293,15 @@ export default function DiagnosticsPage() {
       {/* DTC List */}
       <div className="space-y-3">
         {filteredCodes.map((code) => {
-          const isExpanded = expandedCode === code.code;
+          const id = `${code.code}-${code.tag}`;
+          const isExpanded = expandedCode === id;
           const interpretation = interpretDTCCode(code.code);
-          const tag = (code as any).tag;
+          const tag = code.tag;
           return (
             <div key={`${code.code}-${tag}`} className={cn('glass-card overflow-hidden transition-all duration-300', isExpanded && 'glow-brand')}>
               {/* Code Header */}
               <button
-                onClick={() => setExpandedCode(isExpanded ? null : code.code)}
+                onClick={() => setExpandedCode(isExpanded ? null : id)}
                 className="w-full p-3 sm:p-4 flex items-center gap-3 sm:gap-4 hover:bg-surface-800/30 transition-colors text-left"
               >
                 {severityIcon(code.severity)}
@@ -455,31 +411,16 @@ export default function DiagnosticsPage() {
       </div>
 
       {/* Empty State */}
-      {!scanning && !scanComplete && !searchQuery && (
+      {isConnected && !scanning && !scanComplete && !searchQuery && (
         <div className="glass-card p-12 text-center">
-          {isConnected ? (
-            <>
-              <Scan className="w-16 h-16 text-surface-600 mx-auto mb-4" />
-              <h3 className="text-lg font-medium text-white mb-2">Ready to Scan</h3>
-              <p className="text-surface-400 text-sm max-w-md mx-auto mb-6">
-                Click &quot;Scan Vehicle&quot; to read all diagnostic trouble codes from the ECU, or search the database for any OBD-II code.
-              </p>
-              <button onClick={startScan} className="btn-primary inline-flex items-center gap-2">
-                <Scan className="w-4 h-4" /> Start Full Vehicle Scan
-              </button>
-            </>
-          ) : (
-            <>
-              <Plug className="w-16 h-16 text-surface-600 mx-auto mb-4" />
-              <h3 className="text-lg font-medium text-white mb-2">Connect to Scan</h3>
-              <p className="text-surface-400 text-sm max-w-md mx-auto mb-6">
-                Connect your OBD-II adapter to read and clear diagnostic trouble codes from the vehicle ECU.
-              </p>
-              <Link href="/connection" className="btn-primary inline-flex items-center gap-2">
-                <Plug className="w-4 h-4" /> Go to Connection
-              </Link>
-            </>
-          )}
+          <Scan className="w-16 h-16 text-surface-600 mx-auto mb-4" />
+          <h3 className="text-lg font-medium text-white mb-2">Ready to Scan</h3>
+          <p className="text-surface-400 text-sm max-w-md mx-auto mb-6">
+            Scan stored, pending and permanent codes. Results are saved in Reports on this device.
+          </p>
+          <button onClick={startScan} className="btn-primary inline-flex items-center gap-2">
+            <Scan className="w-4 h-4" /> Start Scan
+          </button>
         </div>
       )}
     </div>

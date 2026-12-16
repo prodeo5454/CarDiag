@@ -52,7 +52,7 @@ const DISTANCE_SINCE_CLEAR_PID = STANDARD_PIDS.find((p) => p.pid === '31' && p.m
 export default function MaintenancePage() {
   const { connectionState, readPIDValue } = useOBD();
   const isConnected = connectionState.status === 'connected';
-  const [syncingMileage, setSyncingMileage] = useState(false);
+  const [readingDistance, setReadingDistance] = useState(false);
 
   const [schedules, setSchedules] = useState<MaintenanceSchedule[]>([]);
   const [filterStatus, setFilterStatus] = useState<'all' | TaskStatus>('all');
@@ -138,12 +138,12 @@ export default function MaintenancePage() {
     return Math.min(100, (milesDone / schedule.intervalMiles) * 100);
   };
 
-  const syncDistanceFromEcu = useCallback(async () => {
+  const readDistanceSinceClear = useCallback(async () => {
     if (!isConnected || !activeVehicle || !DISTANCE_SINCE_CLEAR_PID) {
       toast.error('Connect OBD and select a vehicle first');
       return;
     }
-    setSyncingMileage(true);
+    setReadingDistance(true);
     try {
       const reading = await readPIDValue(DISTANCE_SINCE_CLEAR_PID);
       if (!reading || reading.value == null) {
@@ -151,21 +151,13 @@ export default function MaintenancePage() {
         return;
       }
       const kmSinceClear = Math.round(reading.value);
-      const updated = VehicleManager.updateVehicle(activeVehicle.id, {
-        currentMileage: activeVehicle.currentMileage + kmSinceClear,
-      });
-      if (updated) {
-        toast.success(
-          `Added ${kmSinceClear} km since last clear to odometer (now ${updated.currentMileage.toLocaleString()} km)`
-        );
-        loadSchedules();
-      }
+      toast.info(`${kmSinceClear.toLocaleString()} km since codes were cleared. Vehicle mileage unchanged.`);
     } catch (err) {
       toast.error(err instanceof Error ? err.message : 'Could not read distance from ECU');
     } finally {
-      setSyncingMileage(false);
+      setReadingDistance(false);
     }
-  }, [isConnected, activeVehicle, readPIDValue, loadSchedules]);
+  }, [isConnected, activeVehicle, readPIDValue]);
 
   return (
     <div className="space-y-4 sm:space-y-6 animate-fade-in">
@@ -181,13 +173,13 @@ export default function MaintenancePage() {
           {isConnected && activeVehicle && (
             <button
               type="button"
-              onClick={() => void syncDistanceFromEcu()}
-              disabled={syncingMileage}
+              onClick={() => void readDistanceSinceClear()}
+              disabled={readingDistance}
               className="btn-secondary flex items-center gap-2 text-xs sm:text-sm px-3 py-2 sm:px-4 sm:py-2 disabled:opacity-50"
-              title="Uses PID 0x31 distance since codes cleared — adds to vehicle mileage"
+              title="Read distance since codes were cleared (km)"
             >
-              <Gauge className={cn('w-3.5 h-3.5 sm:w-4 h-4', syncingMileage && 'animate-pulse')} />
-              {syncingMileage ? 'Reading…' : 'Sync distance'}
+              <Gauge className={cn('w-3.5 h-3.5 sm:w-4 h-4', readingDistance && 'animate-pulse')} />
+              {readingDistance ? 'Reading…' : 'Distance since clear'}
             </button>
           )}
           {!isConnected && (
@@ -412,4 +404,3 @@ export default function MaintenancePage() {
     </div>
   );
 }
-
