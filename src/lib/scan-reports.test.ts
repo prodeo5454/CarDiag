@@ -144,6 +144,32 @@ describe('scan history', () => {
     expect(loadReports(storage).reports).toEqual([scan]);
   });
 
+  it('recovers a single Diagnostics download and recognizes a later history backup as a duplicate', async () => {
+    const storage = storageStub();
+    const scan = await captureScan(adapter({ '0A': 'NO DATA' }), [vehicle], vehicle);
+    const download = {
+      ...scan, timestamp: new Date(scan.timestamp).toISOString(),
+      stored: scan.codesStored, pending: scan.codesPending, permanent: scan.codesPermanent,
+    };
+    expect(importReports(JSON.parse(JSON.stringify(download)), storage).added).toBe(1);
+    expect(loadReports(storage).reports).toEqual([scan]);
+    expect(importReports({ reports: [scan] }, storage).duplicates).toBe(1);
+    expect(() => importReports({ ...download, stored: [] }, storage)).toThrow();
+    expect(() => importReports({ ...download, timestamp: 'invalid' }, storage)).toThrow();
+  });
+
+  it('keeps old single-scan downloads unverified without inventing a vehicle or score', () => {
+    const storage = storageStub();
+    const legacy = { timestamp: '2025-05-01T09:00:00.000Z', vin: null, stored: ['P0133'], pending: [], permanent: [] };
+    expect(importReports(legacy, storage).added).toBe(1);
+    expect(importReports(legacy, storage).duplicates).toBe(1);
+    const [report] = loadReports(storage).reports;
+    expect(report).toMatchObject({ vin: 'Unknown', healthScore: null, codesStored: ['P0133'] });
+    expect(report.unavailable).toBeUndefined();
+    expect(() => importReports({ ...legacy, pending: [42] }, storage)).toThrow();
+    expect(() => importReports({ ...legacy, permanent: undefined }, storage)).toThrow();
+  });
+
   it('selects the right vehicle in Analytics and excludes absent scores', async () => {
     const storage = storageStub();
     vi.stubGlobal('window', { localStorage: storage });

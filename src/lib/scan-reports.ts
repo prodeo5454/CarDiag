@@ -198,11 +198,35 @@ export function saveReport(report: ScanReport, storage: ReportStorage = localSto
   storage.setItem(REPORTS_KEY, JSON.stringify([report, ...data]));
 }
 
+// Diagnostics downloads use an ISO timestamp and retain the original list names.
+// Only the older, minimal format lacks an ID. Never upgrade its trust level.
+function singleDownload(value: Record<string, unknown>): unknown {
+  const { stored, pending, permanent, ...snapshot } = value;
+  if (typeof snapshot.timestamp !== 'string') return null;
+  const timestamp = Date.parse(snapshot.timestamp);
+  if (!Number.isFinite(timestamp) || new Date(timestamp).toISOString() !== snapshot.timestamp) return null;
+  const lists = { codesStored: stored, codesPending: pending, codesPermanent: permanent };
+
+  if ('id' in snapshot) {
+    if (groups.some(k => JSON.stringify(snapshot[k]) !== JSON.stringify(lists[k]))) return null;
+    return { ...snapshot, timestamp };
+  }
+  if (Object.keys(snapshot).some(k => k !== 'vin' && k !== 'timestamp')) return null;
+  if (snapshot.vin != null && typeof snapshot.vin !== 'string') return null;
+  return {
+    ...lists, id: 'legacy-' + timestamp, timestamp,
+    vehicle: 'Legacy scan', vin: validVin(snapshot.vin) ?? 'Unknown', protocol: 'Unknown',
+    healthScore: null, readinessComplete: 0, readinessTotal: 0, readinessMonitors: [], sensorData: {},
+  };
+}
+
 /** Import only scan history. Validate the entire file before making a single storage write. */
 export function importReports(value: unknown, storage: ReportStorage = localStorage) {
   if (!value || typeof value !== 'object') throw new Error('Choose a CarDiag report backup.');
-  const payload = value as { reports?: unknown; diagnosticReports?: unknown };
-  const items = payload.reports ?? payload.diagnosticReports;
+  const payload = value as Record<string, unknown>;
+  const items = 'reports' in payload || 'diagnosticReports' in payload
+    ? payload.reports ?? payload.diagnosticReports
+    : [singleDownload(payload)];
   if (!Array.isArray(items) || !items.length || !items.every(isReport)) {
     throw new Error('Missing or invalid reports. No changes made.');
   }

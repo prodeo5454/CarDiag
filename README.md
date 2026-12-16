@@ -106,7 +106,7 @@ See [ANDROID.md](ANDROID.md) for Play Store signing and [CHANGELOG.md](CHANGELOG
 1. Select the correct vehicle in **Vehicles** and connect the adapter. The VIN returned by the ECU takes priority over the active profile. If the ECU cannot provide a VIN, check the profile before scanning.
 2. Choose **Scan** in **Diagnostics** or **New scan** in **Reports**. Both save a local snapshot with the available code lists, monitor status and sensor readings. Dashboard refreshes do not create reports.
 3. Open **Reports** to search by VIN, vehicle or code. Select a scan and choose a previous scan in **Compare scans**. Only lists read successfully in both scans are compared. A code that disappears is not evidence of a successful repair on its own.
-4. Use **Text** or the browser’s **Print / PDF** dialog for a single report. **Export scans** saves the entire scan history as JSON, including VINs. **Import scans** restores report records, skips identical entries and rejects malformed files or conflicting IDs. Maintenance backups remain separate in **Settings**.
+4. Use **Text** or the browser’s **Print / PDF** dialog for a single report. **Export scans** saves the entire scan history as JSON, including VINs. **Import scans** accepts history backups and single JSON downloads from **Diagnostics**, skips identical entries and rejects malformed files or conflicting IDs. Maintenance backups remain separate in **Settings**.
 
 **Partial scans** show unavailable lists explicitly. The estimated score is withheld when a list or readiness data is missing. A scan score is a heuristic and cannot certify roadworthiness. Historical reports from older decoders remain marked as legacy and are excluded from comparisons. Rescan before relying on an old code.
 
